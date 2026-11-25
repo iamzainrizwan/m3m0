@@ -25,7 +25,7 @@ remnote itself keeps running as the sync engine (its cloud sync only exists insi
 
 ```
 cargo build --release
-./target/release/m3m0 --install   # icon + .desktop entry, so it shows in the app grid
+./target/release/m3m0 --install   # copy to ~/.local/bin + icon + .desktop entry (rerun after each build)
 ./target/release/m3m0
 ```
 

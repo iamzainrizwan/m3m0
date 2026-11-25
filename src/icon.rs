@@ -45,7 +45,13 @@ pub fn install() -> std::io::Result<()> {
     let icon = home.join(".local/share/icons/hicolor/256x256/apps/m3m0.png");
     std::fs::create_dir_all(icon.parent().unwrap())?;
     image::save_buffer(&icon, &rgba(256), 256, 256, image::ColorType::Rgba8).map_err(std::io::Error::other)?;
-    let exe = std::env::current_exe()?;
+    // launch a copy outside target/, so cargo clean can't break the launcher
+    // (GNOME hides entries whose Exec is missing). tmp + rename: works while it runs.
+    let exe = home.join(".local/bin/m3m0");
+    std::fs::create_dir_all(exe.parent().unwrap())?;
+    let tmp = exe.with_extension("new");
+    std::fs::copy(std::env::current_exe()?, &tmp)?;
+    std::fs::rename(&tmp, &exe)?;
     let desktop = home.join(".local/share/applications/m3m0.desktop");
     std::fs::write(
         &desktop,
@@ -54,6 +60,6 @@ pub fn install() -> std::io::Result<()> {
             exe.display()
         ),
     )?;
-    println!("wrote {}\nwrote {}", icon.display(), desktop.display());
+    println!("wrote {}\nwrote {}\nwrote {}", exe.display(), icon.display(), desktop.display());
     Ok(())
 }

@@ -396,7 +396,7 @@ impl Graph {
         for _ in 0..steps {
             self.tick();
         }
-        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::CLICK | Sense::DRAG);
         if resp.dragged() {
             self.center -= resp.drag_delta() / self.scale;
             self.fit = false;

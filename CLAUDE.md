@@ -75,7 +75,7 @@ table: `docs/bridge.md`. Review grades go the same way (`review` op).
 
 ```
 cargo build --release && ./target/release/m3m0
-./target/release/m3m0 --install                # icon + .desktop entry
+./target/release/m3m0 --install                # copy to ~/.local/bin + icon + .desktop (rerun to update the app-grid copy)
 cd plugin && npm install && npm run build      # plugin/dist + PluginZip.zip
 ```
 

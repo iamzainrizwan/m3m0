@@ -415,7 +415,7 @@ impl Pdfs {
         let heights: Vec<f32> = sizes.iter().map(|(w, h)| width * h / w.max(1.0)).collect();
         let total: f32 = heights.iter().sum::<f32>() + gap * heights.len() as f32;
         self.scroll = self.scroll.clamp(0.0, (total - avail.height()).max(0.0));
-        let (rect, resp) = ui.allocate_exact_size(avail.size(), Sense::click_and_drag());
+        let (rect, resp) = ui.allocate_exact_size(avail.size(), Sense::CLICK | Sense::DRAG);
         if resp.hovered() {
             let d = ui.input(|i| i.smooth_scroll_delta);
             self.scroll = (self.scroll - d.y).clamp(0.0, (total - avail.height()).max(0.0));

@@ -1790,7 +1790,7 @@ impl App {
         egui::TopBottomPanel::top("bar").exact_height(BAR_H).frame(egui::Frame::new().fill(BG)).show(ctx, |ui| {
             let r = ui.max_rect();
             // drag anywhere on the bar to move, double-click to maximise
-            let bar = ui.interact(r, egui::Id::new("bar-drag"), Sense::click_and_drag());
+            let bar = ui.interact(r, egui::Id::new("bar-drag"), Sense::CLICK | Sense::DRAG);
             let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             if bar.drag_started() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -1818,7 +1818,7 @@ impl App {
             ];
             for (i, (glyph, cmd, danger)) in buttons.into_iter().enumerate() {
                 let br = Rect::from_min_size(Pos2::new(r.right() - bw * (i as f32 + 1.0), r.top()), Vec2::new(bw, BAR_H - 1.0));
-                let resp = ui.interact(br, egui::Id::new(("winbtn", i)), Sense::click());
+                let resp = ui.interact(br, egui::Id::new(("winbtn", i)), Sense::CLICK);
                 if resp.hovered() {
                     ui.painter().rect_filled(br, 0.0, if danger { RED } else { SELECTION });
                 }
@@ -1998,7 +1998,7 @@ impl App {
             if self.cfg.sidebar_open && (pr.width() - self.cfg.sidebar_w).abs() < 1.0 {
                 let h = Rect::from_min_max(Pos2::new(pr.right() - 3.0, pr.top()), Pos2::new(pr.right() + 3.0, pr.bottom()));
                 egui::Area::new(egui::Id::new("sb-handle")).order(egui::Order::Foreground).fixed_pos(h.min).show(ctx, |ui| {
-                    let (rect, resp) = ui.allocate_exact_size(h.size(), Sense::drag());
+                    let (rect, resp) = ui.allocate_exact_size(h.size(), Sense::DRAG);
                     if resp.hovered() || resp.dragged() {
                         ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
                         ui.painter().rect_filled(Rect::from_center_size(rect.center(), Vec2::new(2.0, rect.height())), 0.0, RED);
@@ -2157,7 +2157,7 @@ impl App {
             if self.cfg.chat_open {
                 let h = Rect::from_min_max(Pos2::new(pr.left() - 3.0, pr.top()), Pos2::new(pr.left() + 3.0, pr.bottom()));
                 egui::Area::new(egui::Id::new("chat-handle")).order(egui::Order::Foreground).fixed_pos(h.min).show(ctx, |ui| {
-                    let (rect, resp) = ui.allocate_exact_size(h.size(), Sense::drag());
+                    let (rect, resp) = ui.allocate_exact_size(h.size(), Sense::DRAG);
                     if resp.hovered() || resp.dragged() {
                         ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
                         ui.painter().rect_filled(Rect::from_center_size(rect.center(), Vec2::new(2.0, rect.height())), 0.0, RED);
@@ -2203,7 +2203,7 @@ impl App {
             if self.cfg.pdf_open && (pr.width() - self.cfg.pdf_w).abs() < 1.0 {
                 let h = Rect::from_min_max(Pos2::new(pr.left() - 3.0, pr.top()), Pos2::new(pr.left() + 3.0, pr.bottom()));
                 egui::Area::new(egui::Id::new("pdf-handle")).order(egui::Order::Foreground).fixed_pos(h.min).show(ctx, |ui| {
-                    let (rect, resp) = ui.allocate_exact_size(h.size(), Sense::drag());
+                    let (rect, resp) = ui.allocate_exact_size(h.size(), Sense::DRAG);
                     if resp.hovered() || resp.dragged() {
                         ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
                         ui.painter().rect_filled(Rect::from_center_size(rect.center(), Vec2::new(2.0, rect.height())), 0.0, RED);
@@ -2821,7 +2821,7 @@ fn row_ext(ui: &mut egui::Ui, id: impl std::hash::Hash, sel: bool, focused: bool
         let edge = Rect::from_min_size(r.min, Vec2::new(2.0, r.height()));
         ui.painter().rect_filled(edge, 0.0, if focused { RED_CURSOR } else { GREY1 });
     }
-    ui.interact(r, egui::Id::new(id), Sense::click())
+    ui.interact(r, egui::Id::new(id), Sense::CLICK)
 }
 
 fn modal(ctx: &egui::Context, title: &str, screen: Rect, size: Vec2, add: impl FnOnce(&mut egui::Ui)) {
