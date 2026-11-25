@@ -201,22 +201,20 @@ pub fn staged_path() -> std::path::PathBuf {
 }
 
 impl Staged {
-    pub fn save(&self) {
+    pub fn save(&self) -> std::io::Result<()> {
         let p = staged_path();
         if self.ops.is_empty() {
             let _ = std::fs::remove_file(p);
-            return;
+            return Ok(());
         }
         if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
+            std::fs::create_dir_all(d)?;
         }
-        if let Ok(s) = serde_json::to_string(self) {
-            // write then rename: a crash mid-write never leaves half a file
-            let tmp = p.with_extension("json.tmp");
-            if std::fs::write(&tmp, s).is_ok() {
-                let _ = std::fs::rename(tmp, p);
-            }
-        }
+        let s = serde_json::to_string(self)?;
+        // write then rename: a crash mid-write never leaves half a file
+        let tmp = p.with_extension("json.tmp");
+        std::fs::write(&tmp, s)?;
+        std::fs::rename(tmp, p)
     }
 
     pub fn load() -> Option<Staged> {

@@ -1,7 +1,6 @@
 # design
 
-Decisions from the kickoff Q&A (2026-11-19) and why. If you change one, update
-this file.
+Decisions and why. If you change one, update this file.
 
 ## why
 
@@ -22,9 +21,7 @@ and a Claude chat about the module.
 ```
 
 - **RemNote stays installed as the sync engine** and runs hidden. Its sync only
-  exists inside its app; there's no public sync API. Zain: "does remnote have to
-  be OPEN? ugh lame ok sure". m3m0 should start it hidden when needed and wait
-  for sync to settle, so he never sees it.
+  exists inside its app; there's no public sync API. m3m0 starts it when needed (commit, review, `:remnote`).
 - **Reads** go straight to SQLite through a snapshot (backup API), as
   `uni-git/_tools/remnote.py` already did. Never blocks or disturbs RemNote.
 - **Writes** go through a RemNote plugin over a localhost websocket, so RemNote
@@ -36,8 +33,7 @@ and a Claude chat about the module.
 
 ## edits: git-like changesets
 
-Zain: "i dont mind this using a git commit like system for management because i
-know writing to the remnote database can be a biatch".
+Git-like because writing to the RemNote database is risky.
 
 - Edits stage into a changeset (shown as a diff); a commit applies it in one
   go through the bridge.
@@ -58,7 +54,7 @@ know writing to the remnote database can be a biatch".
 
 ## graph
 
-Rebuilt from scratch on request (not remnote_vault.py's model). Nodes: pages
+Own model (not remnote_vault.py's). Nodes: pages
 (weeks), terms (`::` concepts) and anything [[referenced]]. Edges: term ->
 its page, and every [[ref]] from where it's used -> its target, weighted.
 Look: dot-matrix squares (pages hollow white, terms grey sized by citations),
@@ -87,8 +83,7 @@ directional select, tab walks links, / search, L local, f module filter.
 
 ## week files pane
 
-Not just PDFs: every file for the open week ("this shouldn't just let me see
-pdfs, it should let me browse ANY file for that week"). A week file is
+Not just PDFs: every file for the open week. A week file is
 anything under a `week-NN` folder or named `week-NN*`, plus that week's
 lgt/sgt sheets; module-wide PDFs are listed after. The pane opens on the
 week's README, whose links are followable (click, or `f` + hint letter;
@@ -124,6 +119,6 @@ way: the ref carries `aliasId`, an alias rem under the target, so it reads the
 same on the phone. Typed in m3m0, the ref holds `aliasText` until `:w`, which
 calls the bridge's `alias` op (`getOrCreateAliasWithText`, reuses an equal
 alias). RemNote keeps aliases on the target rem, not as rems:
-`doc.al = [{aliasId, alias: <rich text>}]` (checked 2026-11-19). The SDK hands
+`doc.al = [{aliasId, alias: <rich text>}]`. The SDK hands
 the alias back without its id, so the commit reads the id off `al` in a fresh
 snapshot. `Kb::name` resolves alias ids through `Kb::aliases`.

@@ -1423,8 +1423,11 @@ impl App {
         }
         if *last != now {
             let st = edit::Staged { db: db.clone(), next_tmp: self.changes.next_tmp, ops: self.changes.ops.clone() };
-            st.save();
-            self.staged_disk = Some((db.clone(), now));
+            match st.save() {
+                // not marked saved on failure, so the next frame retries
+                Err(e) => self.msg = Some(format!("couldn't save staged edits: {e}")),
+                Ok(()) => self.staged_disk = Some((db.clone(), now)),
+            }
         }
     }
 

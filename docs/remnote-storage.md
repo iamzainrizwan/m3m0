@@ -1,7 +1,7 @@
 # remnote storage
 
-Reverse-read from RemNote 1.28.50's app JS and DB on 2026-10-22 (originally in
-`uni-git/_tools/remnote.py`). Re-check after RemNote updates.
+Reverse-read from RemNote 1.28.50's app JS and DB. Re-check after RemNote
+updates.
 
 ## files
 
@@ -55,4 +55,4 @@ DB rich text can go through the bridge nearly unchanged.
   field it touches, with now later than lastSync and lastFlushedTime, **only
   with the app closed**, after copying the DB to `backups/`.
 
-`remnote.py add/link` implements this and is the reference.
+`uni-git/_tools/remnote.py add/link` implements this and is the reference.
