@@ -1300,7 +1300,8 @@ impl App {
         // created or moved under a >>> card: they're its items
         let mut children = std::collections::HashMap::new();
         let mut items = HashSet::new();
-        let multi = |p: &str| d.kb.line_of(p).kind == rich::Kind::MultiLine;
+        // a parent can be gone by now (created, then deleted later in the session)
+        let multi = |p: &str| d.kb.q.contains_key(p) && d.kb.line_of(p).kind == rich::Kind::MultiLine;
         for op in &ops {
             match op {
                 edit::Op::Update { id, before, after } if (after.kind == "multiline") != (before.kind == "multiline") => {
