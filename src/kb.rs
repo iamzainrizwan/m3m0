@@ -227,8 +227,7 @@ impl Kb {
         let val = self.text(d.get("value"), true);
         // card items: old notes tag children with the Card Item power-up in tp;
         // the plugin SDK's setIsCardItem writes apu.w (MultiLineCard) instead
-        let multi = self.children(Some(i)).iter().any(|k| {
-            let d = &self.q[k];
+        let multi = self.children(Some(i)).iter().filter_map(|k| self.q.get(k)).any(|d| {
             d.get("tp").and_then(|t| t.get(CARD_ITEM)).is_some()
                 || d.pointer("/apu/w/v").and_then(Value::as_bool) == Some(true)
         });
@@ -261,8 +260,7 @@ impl Kb {
 
 impl Kb {
     pub fn is_multiline(&self, i: &str) -> bool {
-        self.children(Some(i)).iter().any(|k| {
-            let d = &self.q[k];
+        self.children(Some(i)).iter().filter_map(|k| self.q.get(k)).any(|d| {
             d.get("tp").and_then(|t| t.get(CARD_ITEM)).is_some() || d.pointer("/apu/w/v").and_then(Value::as_bool) == Some(true)
         })
     }

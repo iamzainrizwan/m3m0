@@ -1390,14 +1390,16 @@ impl App {
         let mut made: HashSet<String> = HashSet::new();
         for op in st.ops {
             let here = |id: &str, made: &HashSet<String>| made.contains(id) || d.kb.q.contains_key(id);
+            // a rem moved in RemNote since: its staged delete / move would leave it
+            // listed under two parents (or under one with no doc)
+            let under = |id: &str, p: &str| d.kb.q.get(id).and_then(|x| x.get("parent")).and_then(serde_json::Value::as_str) == Some(p);
             let ok = match &op {
-                edit::Op::Create { id, parent, .. } => {
-                    made.insert(id.clone());
-                    here(parent, &made)
-                }
+                // only creates that were kept count as made, or their children
+                // would be staged under a parent that never exists
+                edit::Op::Create { id, parent, .. } => here(parent, &made) && made.insert(id.clone()),
                 edit::Op::Update { id, before, .. } => here(id, &made) && (made.contains(id) || edit::LineJson::of(&d.kb.line_of(id)).front == before.front),
-                edit::Op::Delete { id, .. } => here(id, &made),
-                edit::Op::Move { id, to, .. } => here(id, &made) && here(&to.0, &made),
+                edit::Op::Delete { id, parent, .. } => here(id, &made) && under(id, parent),
+                edit::Op::Move { id, from, to } => here(id, &made) && here(&to.0, &made) && under(id, &from.0),
             };
             if ok {
                 self.changes.apply(&mut d.kb, op);
