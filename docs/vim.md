@@ -54,5 +54,8 @@ their source lines: the cursor line shows its source with a block cursor,
 the rest stay rendered. `j k h l w b e 0 ^ $ gg G ctrl-d ctrl-u`, `v` / `V`
 select, `y` yanks into the same register as the notes (so `p` in a bullet or
 the chat box pastes it) and the system clipboard. `f` stays link hints,
-`J K` page. Quizzes: `j k` move between questions, `yy` yanks the question.
-PDFs keep page scrolling; the page indicator is their cursor.
+`J K` page, `backspace` goes back after following a link (`b` is the word
+motion here), `ctrl-l` / `tab` leave the pane. Clicking a line puts the
+cursor there. Quizzes: `j k` move between questions, `yy` yanks the question.
+PDFs keep page scrolling, `b` back and `h` to the notes; the page indicator
+is their cursor.

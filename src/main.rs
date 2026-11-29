@@ -4,6 +4,7 @@ mod chat;
 mod bridge;
 mod commit;
 mod config;
+mod cursor;
 mod deck;
 mod edit;
 mod files;
@@ -227,6 +228,8 @@ struct App {
     visual: Option<String>,
     /// notes cursor column kept across j / k (vim's sticky column)
     want_col: usize,
+    /// text to put on the system clipboard this frame (y in the files pane)
+    clipboard: Option<String>,
     last_change: Option<editor::Repeat>,
     /// the bullet being typed came from o (false) / O (true), for `.`
     insert_from: Option<bool>,
@@ -353,6 +356,7 @@ impl App {
             changes: edit::Changes::default(),
             editing: None,
             want_col: 0,
+            clipboard: None,
             bridge,
             committing: None,
             pdfs,
@@ -980,13 +984,18 @@ impl App {
                 self.pdfs.hinting = Some(String::new());
                 return true;
             }
-            K::Ch('b') | K::Back => {
+            // b is a word motion in text files (vim); backspace always goes back
+            K::Ch('b') | K::Back if matches!(k, K::Back) || self.pdfs.cursor_lines().is_none() => {
                 if !self.pdfs.go_back() {
                     self.msg = Some("nothing to go back to".into());
                 }
                 return true;
             }
             _ => {}
+        }
+        if self.file_cursor_key(prefix, k, n) {
+            self.pdfs.follow = true;
+            return true;
         }
         // non-PDF files scroll as text; a toggles quiz answers
         if self.pdfs.current_kind().is_some_and(|x| x != files::FileKind::Pdf) {
@@ -1067,6 +1076,84 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// The read-only cursor in a text file (or the question cursor in a quiz).
+    fn file_cursor_key(&mut self, prefix: &str, k: K, n: usize) -> bool {
+        use cursor::{Cur, Sel};
+        if let Some(items) = self.pdfs.quiz_items() {
+            let last = items.len().saturating_sub(1);
+            let q = &mut self.pdfs.quiz_cur;
+            match (prefix, k) {
+                (_, K::Ch('j') | K::Down) => *q = (*q + n).min(last),
+                (_, K::Ch('k') | K::Up) => *q = q.saturating_sub(n),
+                (_, K::Ctrl('d') | K::Ch('J')) => *q = (*q + 3 * n).min(last),
+                (_, K::Ctrl('u') | K::Ch('K')) => *q = q.saturating_sub(3 * n),
+                ("g", K::Ch('g')) => *q = 0,
+                (_, K::Ch('G')) => *q = last,
+                ("y", K::Ch('y')) => {
+                    if let Some(t) = items.get(*q) {
+                        self.yank(t.clone(), "question");
+                    }
+                }
+                ("", K::Ch('y')) => self.pending.push('y'),
+                _ => return false,
+            }
+            return true;
+        }
+        let Some(lines) = self.pdfs.cursor_lines() else { return false };
+        let p = &mut self.pdfs;
+        let page = (HALF_PAGE * 2 * n) as isize;
+        match (prefix, k) {
+            (_, K::Esc) if p.tsel.is_some() => p.tsel = None,
+            ("g", K::Ch('g')) => p.tc = Cur::default(),
+            ("y", K::Ch('y')) => {
+                let (a, z) = (p.tc.line, (p.tc.line + n - 1).min(lines.len().saturating_sub(1)));
+                let t = lines.get(a..=z).map(|l| l.join("\n")).unwrap_or_default();
+                self.yank(t, &plural(z + 1 - a, "line"));
+            }
+            ("", K::Ch('y' | 'd' | 'x')) if p.tsel.is_some() => {
+                let t = cursor::selected(&lines, p.tsel.as_ref().unwrap(), &p.tc);
+                p.tsel = None;
+                self.yank(t, "selection");
+            }
+            ("", K::Ch('y')) => self.pending.push('y'),
+            (_, K::Ch(c @ ('v' | 'V'))) => {
+                let linewise = c == 'V';
+                p.tsel = match p.tsel {
+                    Some(s) if s.linewise == linewise => None,
+                    Some(s) => Some(Sel { linewise, ..s }),
+                    None => Some(Sel { line: p.tc.line, col: p.tc.col, linewise }),
+                };
+            }
+            (_, K::Ctrl('d') | K::Ch('J')) => {
+                let by = if matches!(k, K::Ch('J')) { page as usize } else { HALF_PAGE * n };
+                cursor::step(&lines, &mut p.tc, 'j', by);
+            }
+            (_, K::Ctrl('u') | K::Ch('K')) => {
+                let by = if matches!(k, K::Ch('K')) { page as usize } else { HALF_PAGE * n };
+                cursor::step(&lines, &mut p.tc, 'k', by);
+            }
+            (_, K::Down | K::Up | K::Left | K::Right) => {
+                let c = match k {
+                    K::Down => 'j',
+                    K::Up => 'k',
+                    K::Left => 'h',
+                    _ => 'l',
+                };
+                cursor::step(&lines, &mut p.tc, c, n);
+            }
+            ("", K::Ch(c)) if c != 'g' && cursor::step(&lines, &mut p.tc, c, n) => {}
+            _ => return false,
+        }
+        true
+    }
+
+    /// y in a read-only pane: the register (p pastes it in a bullet or the chat box) and the clipboard.
+    fn yank(&mut self, text: String, what: &str) {
+        self.msg = Some(format!("yanked {what}"));
+        self.clipboard = Some(text.clone());
+        self.reg = Some(editor::Reg::Text(text));
     }
 
     fn mv(&mut self, by: isize, tn: usize, nn: usize) {
@@ -1782,6 +1869,9 @@ impl eframe::App for App {
                 }
             }
         }
+        if let Some(t) = self.clipboard.take() {
+            ctx.copy_text(t);
+        }
         // clicks, focus changes and a finished commit move the notes cursor too
         if let Some(Ok(mut d)) = self.data.take() {
             self.sync_cursor(&mut d);
@@ -2360,6 +2450,7 @@ impl App {
     }
 
     fn pdf_panel(&mut self, ctx: &egui::Context, d: &Loaded) {
+        self.pdfs.focused = self.focus == Focus::Pdf;
         // follow the open week: module rem name -> uni-git folder, "Week N" -> week-NN
         if let Some(w) = &self.week {
             if let Some(m) = d.kb.q.get(w).and_then(|x| x.get("parent")).and_then(|p| p.as_str()).filter(|p| d.mods.iter().any(|m| m == p)) {
@@ -2606,7 +2697,11 @@ impl App {
         } else if self.focus == Focus::Tree {
             "tree"
         } else if self.focus == Focus::Pdf {
-            "pdf"
+            match self.pdfs.tsel {
+                Some(s) if s.linewise => "files-vline",
+                Some(_) => "files-visual",
+                None => "pdf",
+            }
         } else if self.focus == Focus::Chat {
             "chat"
         } else if self.review.is_some() {

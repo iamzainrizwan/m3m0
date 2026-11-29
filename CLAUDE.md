@@ -51,7 +51,8 @@ table: `docs/bridge.md`. Review grades go the same way (`review` op).
 - `src/math.rs`: RaTeX -> texture cache (KaTeX fonts, 1.21em, baseline-aligned)
 - `src/edit.rs`: staged ops (Create/Update/Delete/Move), undo/redo (groups
   = one `u`), staged ops saved to `~/.local/state/m3m0/staged.json`
-- `src/editor.rs`: insert mode, vim inside the line (esc), V over bullets,
+- `src/editor.rs`: the notes cursor (NORMAL on the cursor bullet, `line_normal`
+  also drives the chat box), insert mode, V over bullets,
   registers (yy/dd/p), `.`, split/join, structure ops, `[[` / `/` menus
 - `src/typing.rs`: what typed keys do (auto-pairs, `==`, marker spacing,
   format keys, `/` commands, line motions); pure functions with tests
@@ -59,6 +60,8 @@ table: `docs/bridge.md`. Review grades go the same way (`review` op).
 - `src/bridge.rs`: plugin HTTP server + websocket worker, RemNote launch/stop
 - `src/pdf.rs`: week files pane: file discovery (`week_files`), hayro PDF
   worker, link following (`f` hints, `b` back), non-PDF scrolling
+- `src/cursor.rs`: the files pane's read-only text cursor (motions, VISUAL
+  ranges); the vim model for every pane is in `docs/vim.md`
 - `src/files.rs`: renderers: quiz JSON (+ answers), markdown (+ links),
   JSON, images, text; `latex_text` converts LaTeX text mode (quiz strings)
 - `src/graph.rs`: graph view (pages/terms/citations, m3m0 look)

@@ -4,6 +4,7 @@
 
 use crate::kb::Kb;
 use crate::math::Math;
+use crate::cursor::{Cur, Sel};
 use crate::rich;
 use crate::theme::*;
 use crate::NOTE_TEXT;
@@ -50,6 +51,66 @@ pub fn icon(k: FileKind) -> &'static str {
         FileKind::Image => "img ",
         FileKind::Text => "txt ",
     }
+}
+
+/// The files pane cursor, for the renderers: source lines, cursor, VISUAL.
+pub struct View<'a> {
+    pub lines: &'a [String],
+    pub cur: Cur,
+    pub sel: Option<Sel>,
+    pub focused: bool,
+}
+
+impl View<'_> {
+    fn range(&self, i: usize) -> Option<(usize, usize)> {
+        self.sel.as_ref().and_then(|s| crate::cursor::line_range(self.lines, s, &self.cur, i))
+    }
+}
+
+/// A source line as typed (the cursor line): monospace, wrapped, with the
+/// VISUAL range shaded and a block cursor on `col`.
+pub fn raw_line(ui: &mut egui::Ui, text: &str, size: f32, col: usize, range: Option<(usize, usize)>, focused: bool) -> egui::Rect {
+    use egui::text::CCursor;
+    let font = egui::FontId::monospace(size);
+    let width = ui.available_width();
+    let galley = ui.fonts(|f| f.layout(text.to_owned(), font.clone(), FG_BRIGHT, width));
+    let h = galley.size().y.max(ui.fonts(|f| f.row_height(&font)));
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), egui::Sense::hover());
+    let p = ui.painter();
+    let at = |i: usize| galley.pos_from_ccursor(CCursor::new(i)).translate(rect.min.to_vec2());
+    let n = text.chars().count();
+    let cell = |i: usize| {
+        let r = at(i);
+        let nx = at(i + 1);
+        let w = if i < n && (nx.min.y - r.min.y).abs() < 1.0 && nx.min.x > r.min.x { nx.min.x - r.min.x } else { size * 0.6 };
+        egui::Rect::from_min_size(r.min, Vec2::new(w, r.height()))
+    };
+    if let Some((a, z)) = range {
+        for i in a..z {
+            p.rect_filled(cell(i), 0.0, GREY1);
+        }
+    }
+    p.galley(rect.min, galley.clone(), FG_BRIGHT);
+    if range.is_none() || focused {
+        p.rect_filled(cell(col.min(n.saturating_sub(1))), 0.0, RED_CURSOR.gamma_multiply(if focused { 0.55 } else { 0.25 }));
+    }
+    rect
+}
+
+/// Draw one source line: raw at the cursor, else `render`, shaded if selected.
+/// Records its rect for scrolling and clicks.
+fn file_line(ui: &mut egui::Ui, v: Option<&View>, i: usize, raw: &str, size: f32, rects: &mut Vec<(usize, egui::Rect)>, render: impl FnOnce(&mut egui::Ui)) {
+    if let Some(v) = v.filter(|v| v.cur.line == i) {
+        let r = raw_line(ui, raw, size, v.cur.col, v.range(i), v.focused);
+        rects.push((i, r));
+        return;
+    }
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let r = ui.scope(render).response.rect;
+    if v.and_then(|v| v.range(i)).is_some() {
+        ui.painter().set(bg, egui::Shape::rect_filled(r.expand2(Vec2::new(2.0, 0.0)), 0.0, GREY1));
+    }
+    rects.push((i, r));
 }
 
 /// Quiz answers for a quiz file: question id -> (source, answer object), from
@@ -186,7 +247,27 @@ fn tex_line(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, s: &str, size: f32, col
     crate::render::line(ui, kb, math, &l, &crate::render::Style { size, color, bold, bullet });
 }
 
-pub fn quiz(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, path: &Path, src: &str, show_answers: bool) {
+/// Each question as plain text (stem and options), for yanking.
+pub fn quiz_items(src: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<Value>(src) else { return vec![] };
+    v["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|q| {
+            let mut t = latex_text(q["stem"].as_str().unwrap_or(""));
+            for o in q["options"].as_array().into_iter().flatten() {
+                t.push_str(&format!("\n{}) {}", o["id"].as_str().unwrap_or("?"), latex_text(o["text"].as_str().unwrap_or(""))));
+            }
+            t
+        })
+        .collect()
+}
+
+/// A quiz. `cur`: the cursor question and whether the pane is focused; each
+/// question's rect goes into `rects`.
+#[allow(clippy::too_many_arguments)]
+pub fn quiz(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, path: &Path, src: &str, show_answers: bool, cur: Option<(usize, bool)>, rects: &mut Vec<(usize, egui::Rect)>) {
     let Ok(v) = serde_json::from_str::<Value>(src) else {
         ui.colored_label(RED_BRIGHT, "not valid JSON");
         return;
@@ -197,7 +278,8 @@ pub fn quiz(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, path: &Path, src: &str,
     ui.label(RichText::new(format!("{} · {}", v["week_title"].as_str().unwrap_or(""), v["source"].as_str().unwrap_or(""))).color(COMMENT).size(12.0));
     ui.label(RichText::new(if show_answers { "a hides answers" } else { "a shows answers" }).color(RED).size(12.0));
     ui.add_space(10.0);
-    for q in v["questions"].as_array().into_iter().flatten() {
+    for (qi, q) in v["questions"].as_array().into_iter().flatten().enumerate() {
+        let r = ui.scope(|ui| {
         let qid = q["id"].as_str().unwrap_or("");
         let flags: Vec<&str> = q["flags"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).collect();
         let head = format!(
@@ -266,6 +348,16 @@ pub fn quiz(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, path: &Path, src: &str,
         if let Some(n) = q["source_notes"].as_str().filter(|_| show_answers) {
             ui.label(RichText::new(n).color(COMMENT).size(11.5).italics());
         }
+        })
+        .response
+        .rect;
+        // the cursor question: a red bar down its left edge
+        if let Some((c, focused)) = cur.filter(|c| c.0 == qi) {
+            let bar = egui::Rect::from_min_size(egui::pos2(r.left() - 7.0, r.top()), Vec2::new(3.0, r.height()));
+            ui.painter().rect_filled(bar, 0.0, if focused { RED_CURSOR } else { GREY1 });
+            let _ = c;
+        }
+        rects.push((qi, r));
         ui.add_space(14.0);
     }
 }
@@ -291,95 +383,106 @@ fn md_spans(s: &str) -> Vec<rich::Span> {
     out
 }
 
-/// Markdown. Returns the on-screen rects of links with their targets.
-pub fn markdown(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, src: &str) -> Vec<(egui::Rect, String)> {
+/// Markdown, one source line at a time (so the cursor can sit on any of them).
+/// Returns the on-screen rects of links with their targets.
+pub fn markdown(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, src: &str, v: Option<&View>, rects: &mut Vec<(usize, egui::Rect)>) -> Vec<(egui::Rect, String)> {
     let mut links: Vec<(egui::Rect, String)> = vec![];
     let keep = |v: Vec<(egui::Rect, String)>, links: &mut Vec<(egui::Rect, String)>| {
         links.extend(v.into_iter().filter_map(|(r, id)| id.strip_prefix("link:").map(|t| (r, t.to_owned()))));
     };
-    let mut code: Option<String> = None;
-    for raw in src.lines() {
-        if raw.trim_start().starts_with("```") {
-            match code.take() {
-                Some(c) => {
-                    egui::Frame::new().fill(BG_ALT).stroke((1.0, GREY0)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add(egui::Label::new(RichText::new(c.trim_end()).monospace().size(NOTE_TEXT - 2.5).color(FG)).wrap());
-                    });
-                }
-                None => code = Some(String::new()),
+    let size = NOTE_TEXT - 1.0;
+    let mut code = false;
+    for (i, raw) in src.lines().enumerate() {
+        let fence = raw.trim_start().starts_with("```");
+        let in_code = code || fence;
+        if fence {
+            code = !code;
+        }
+        file_line(ui, v, i, raw, if in_code { NOTE_TEXT - 2.5 } else { size }, rects, |ui| {
+            if fence {
+                ui.add_space(2.0);
+                return;
             }
-            continue;
-        }
-        if let Some(c) = &mut code {
-            c.push_str(raw);
-            c.push('\n');
-            continue;
-        }
-        if raw.trim_start().starts_with("<!--") {
-            continue; // html comments (generator notes)
-        }
-        let line = raw.replace("$$", "$");
-        let t = line.trim_start();
-        if t.is_empty() {
-            ui.add_space(6.0);
-            continue;
-        }
-        let depth = (line.len() - t.len()) / 2;
-        if let Some(h) = t.strip_prefix("# ").or(t.strip_prefix("## ")).or(t.strip_prefix("### ")).or(t.strip_prefix("#### ")) {
-            let size = match t.chars().take_while(|c| *c == '#').count() {
-                1 => 20.0,
-                2 => 17.5,
-                _ => 15.5,
-            };
-            ui.add_space(6.0);
-            let l = rich::Line { kind: rich::Kind::Plain, front: md_spans(h), back: vec![] };
-            let r = crate::render::line(ui, kb, math, &l, &crate::render::Style { size, color: FG_BRIGHT, bold: true, bullet: None });
-            keep(r, &mut links);
-            continue;
-        }
-        if t.starts_with("|") {
-            ui.label(RichText::new(t).monospace().size(NOTE_TEXT - 3.0).color(FG_DIM));
-            continue;
-        }
-        let bullet = t.strip_prefix("- ").or(t.strip_prefix("* "));
-        let has_link = t.contains("](");
-        ui.horizontal_top(|ui| {
-            ui.add_space(depth as f32 * 16.0);
-            match bullet {
-                Some(b) if has_link => {
-                    let l = rich::Line { kind: rich::Kind::Plain, front: md_spans(b), back: vec![] };
-                    let r = crate::render::line(ui, kb, math, &l, &crate::render::Style { size: NOTE_TEXT - 1.0, color: FG_BRIGHT, bold: false, bullet: Some(("•", if depth == 0 { RED } else { COMMENT })) });
-                    keep(r, &mut links);
-                }
-                // deck syntax bullets (Claude's decks) show their card markers
-                Some(b) => {
-                    let mut l = rich::text_to_line(b, &|_| None, &rich::Side::default(), &mut || "c".into());
-                    let bold = b.starts_with("**") && b.trim_end().ends_with("**") && l.kind == rich::Kind::Plain;
-                    if bold {
-                        l = rich::Line { kind: rich::Kind::Plain, front: rich::inline(b.trim().trim_matches('*'), &|_| None, &rich::Side::default(), &mut || "c".into()), back: vec![] };
+            if in_code {
+                // code lines: monospace on a darker band, one line each
+                egui::Frame::new().fill(BG_ALT).inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(raw).monospace().size(NOTE_TEXT - 2.5).color(FG)).wrap());
+                });
+                return;
+            }
+            if raw.trim_start().starts_with("<!--") {
+                return; // html comments (generator notes)
+            }
+            let line = raw.replace("$$", "$");
+            let t = line.trim_start();
+            if t.is_empty() {
+                ui.add_space(6.0);
+                return;
+            }
+            let depth = (line.len() - t.len()) / 2;
+            if let Some(h) = t.strip_prefix("# ").or(t.strip_prefix("## ")).or(t.strip_prefix("### ")).or(t.strip_prefix("#### ")) {
+                let hs = match t.chars().take_while(|c| *c == '#').count() {
+                    1 => 20.0,
+                    2 => 17.5,
+                    _ => 15.5,
+                };
+                ui.add_space(6.0);
+                let l = rich::Line { kind: rich::Kind::Plain, front: md_spans(h), back: vec![] };
+                let r = crate::render::line(ui, kb, math, &l, &crate::render::Style { size: hs, color: FG_BRIGHT, bold: true, bullet: None });
+                keep(r, &mut links);
+                return;
+            }
+            if t.starts_with("|") {
+                ui.label(RichText::new(t).monospace().size(NOTE_TEXT - 3.0).color(FG_DIM));
+                return;
+            }
+            let bullet = t.strip_prefix("- ").or(t.strip_prefix("* "));
+            let has_link = t.contains("](");
+            ui.horizontal_top(|ui| {
+                ui.add_space(depth as f32 * 16.0);
+                match bullet {
+                    Some(b) if has_link => {
+                        let l = rich::Line { kind: rich::Kind::Plain, front: md_spans(b), back: vec![] };
+                        let r = crate::render::line(ui, kb, math, &l, &crate::render::Style { size, color: FG_BRIGHT, bold: false, bullet: Some(("•", if depth == 0 { RED } else { COMMENT })) });
+                        keep(r, &mut links);
                     }
-                    crate::render::line(ui, kb, math, &l, &crate::render::Style { size: NOTE_TEXT - 1.0, color: FG_BRIGHT, bold, bullet: Some(("•", if depth == 0 { RED } else { COMMENT })) });
+                    // deck syntax bullets (Claude's decks) show their card markers
+                    Some(b) => {
+                        let mut l = rich::text_to_line(b, &|_| None, &rich::Side::default(), &mut || "c".into());
+                        let bold = b.starts_with("**") && b.trim_end().ends_with("**") && l.kind == rich::Kind::Plain;
+                        if bold {
+                            l = rich::Line { kind: rich::Kind::Plain, front: rich::inline(b.trim().trim_matches('*'), &|_| None, &rich::Side::default(), &mut || "c".into()), back: vec![] };
+                        }
+                        crate::render::line(ui, kb, math, &l, &crate::render::Style { size, color: FG_BRIGHT, bold, bullet: Some(("•", if depth == 0 { RED } else { COMMENT })) });
+                    }
+                    None if has_link => {
+                        let l = rich::Line { kind: rich::Kind::Plain, front: md_spans(t), back: vec![] };
+                        let r = crate::render::line(ui, kb, math, &l, &crate::render::Style { size, color: FG_BRIGHT, bold: false, bullet: None });
+                        keep(r, &mut links);
+                    }
+                    None => tex_line(ui, kb, math, t, size, FG, false, None),
                 }
-                None if has_link => {
-                    let l = rich::Line { kind: rich::Kind::Plain, front: md_spans(t), back: vec![] };
-                    let r = crate::render::line(ui, kb, math, &l, &crate::render::Style { size: NOTE_TEXT - 1.0, color: FG_BRIGHT, bold: false, bullet: None });
-                    keep(r, &mut links);
-                }
-                None => tex_line(ui, kb, math, t, NOTE_TEXT - 1.0, FG, false, None),
-            }
+            });
         });
     }
     links
 }
 
-pub fn json(ui: &mut egui::Ui, src: &str) {
+/// Source lines of a json file as shown (pretty-printed).
+pub fn json_lines(src: &str) -> Vec<String> {
     let pretty = serde_json::from_str::<Value>(src).ok().and_then(|v| serde_json::to_string_pretty(&v).ok()).unwrap_or_else(|| src.to_owned());
-    ui.add(egui::Label::new(RichText::new(pretty).monospace().size(NOTE_TEXT - 3.0).color(FG)).wrap());
+    pretty.lines().map(str::to_owned).collect()
 }
 
-pub fn text(ui: &mut egui::Ui, src: &str) {
-    ui.add(egui::Label::new(RichText::new(src).monospace().size(NOTE_TEXT - 2.5).color(FG)).wrap());
+/// Plain text / code / json lines, monospace, one line each.
+pub fn text_lines(ui: &mut egui::Ui, lines: &[String], v: Option<&View>, rects: &mut Vec<(usize, egui::Rect)>) {
+    let size = NOTE_TEXT - 2.5;
+    for (i, l) in lines.iter().enumerate() {
+        file_line(ui, v, i, l, size, rects, |ui| {
+            ui.add(egui::Label::new(RichText::new(if l.is_empty() { " " } else { l }).monospace().size(size).color(FG)).wrap());
+        });
+    }
 }
 
 pub fn image(ui: &mut egui::Ui, cache: &mut HashMap<PathBuf, Option<TextureHandle>>, path: &Path) {

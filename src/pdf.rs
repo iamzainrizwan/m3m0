@@ -177,14 +177,60 @@ pub struct Pdfs {
     pub hinting: Option<String>,
     /// files visited via links, for `b` / backspace
     pub back: Vec<(usize, f32)>,
+    /// read-only cursor in text-like files, VISUAL anchor, quiz question
+    pub tc: crate::cursor::Cur,
+    pub tsel: Option<crate::cursor::Sel>,
+    pub quiz_cur: usize,
+    /// scroll the cursor into view next frame
+    pub follow: bool,
+    /// the pane has the keys (cursor drawn bright)
+    pub focused: bool,
+    cursor_file: Option<PathBuf>,
 }
 
 impl Pdfs {
+    /// A different file is showing: its cursor starts at the top.
+    fn sync_file(&mut self) {
+        let p = self.files.get(self.cur).cloned();
+        if p != self.cursor_file {
+            self.cursor_file = p;
+            self.tc = Default::default();
+            self.tsel = None;
+            self.quiz_cur = 0;
+        }
+    }
+
+    fn src(&mut self) -> Option<String> {
+        let path = self.files.get(self.cur)?.clone();
+        Some(self.texts.entry(path.clone()).or_insert_with(|| std::fs::read_to_string(&path).unwrap_or_else(|e| format!("can't read: {e}"))).clone())
+    }
+
+    /// Source lines the cursor moves over (markdown / text / json), else None.
+    pub fn cursor_lines(&mut self) -> Option<Vec<String>> {
+        use crate::files::{self, FileKind};
+        self.sync_file();
+        let k = self.current_kind()?;
+        let src = match k {
+            FileKind::Markdown | FileKind::Text | FileKind::Json => self.src()?,
+            _ => return None,
+        };
+        Some(if k == FileKind::Json { files::json_lines(&src) } else { src.lines().map(str::to_owned).collect() })
+    }
+
+    /// Questions of the open quiz (plain text), else None.
+    pub fn quiz_items(&mut self) -> Option<Vec<String>> {
+        self.sync_file();
+        if self.current_kind()? != crate::files::FileKind::Quiz {
+            return None;
+        }
+        Some(crate::files::quiz_items(&self.src()?))
+    }
+
     pub fn new(repaint: impl Fn() + Send + 'static) -> Pdfs {
         let (tx, wrx) = channel();
         let (wtx, rx) = channel();
         std::thread::spawn(move || worker(wrx, wtx, repaint));
-        Pdfs { tx, rx, files: vec![], n_week: 0, cur: 0, sizes: HashMap::new(), tex: HashMap::new(), asked: HashSet::new(), scroll: 0.0, zoom: 1.0, key: None, texts: HashMap::new(), images: HashMap::new(), text_scroll: 0.0, set_text_scroll: true, show_answers: false, links: vec![], hinting: None, back: vec![] }
+        Pdfs { tx, rx, files: vec![], n_week: 0, cur: 0, sizes: HashMap::new(), tex: HashMap::new(), asked: HashSet::new(), scroll: 0.0, zoom: 1.0, key: None, texts: HashMap::new(), images: HashMap::new(), text_scroll: 0.0, set_text_scroll: true, show_answers: false, links: vec![], hinting: None, back: vec![], tc: Default::default(), tsel: None, quiz_cur: 0, follow: false, focused: false, cursor_file: None }
     }
 
     pub fn set_week(&mut self, module: &str, week_name: &str) {
@@ -319,8 +365,14 @@ impl Pdfs {
             sa = sa.vertical_scroll_offset(self.text_scroll);
             self.set_text_scroll = false;
         }
+        let lines = self.cursor_lines().unwrap_or_default();
         let (texts, images, show_answers) = (&mut self.texts, &mut self.images, self.show_answers);
+        let view = files::View { lines: &lines, cur: self.tc, sel: self.tsel, focused: self.focused };
+        let quiz_cur = (self.quiz_cur, self.focused);
         let mut links: Vec<(egui::Rect, String)> = vec![];
+        let mut rects: Vec<(usize, egui::Rect)> = vec![];
+        let follow = std::mem::take(&mut self.follow);
+        let want = if k == FileKind::Quiz { self.quiz_cur } else { self.tc.line };
         let out = sa.show(ui, |ui| {
             if k == FileKind::Image {
                 files::image(ui, images, &path);
@@ -328,12 +380,28 @@ impl Pdfs {
             }
             let src = texts.entry(path.clone()).or_insert_with(|| std::fs::read_to_string(&path).unwrap_or_else(|e| format!("can't read: {e}"))).clone();
             match k {
-                FileKind::Quiz => files::quiz(ui, kb, math, &path, &src, show_answers),
-                FileKind::Markdown => links = files::markdown(ui, kb, math, &src),
-                FileKind::Json => files::json(ui, &src),
-                _ => files::text(ui, &src),
+                FileKind::Quiz => files::quiz(ui, kb, math, &path, &src, show_answers, Some(quiz_cur), &mut rects),
+                FileKind::Markdown => links = files::markdown(ui, kb, math, &src, Some(&view), &mut rects),
+                _ => files::text_lines(ui, &lines, Some(&view), &mut rects),
+            }
+            if follow {
+                if let Some((_, r)) = rects.iter().find(|(i, _)| *i == want) {
+                    ui.scroll_to_rect(*r, None);
+                }
             }
         });
+        // a click puts the cursor on that line / question
+        if let Some(pos) = ui.input(|i| if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { None }) {
+            if out.inner_rect.contains(pos) {
+                if let Some((i, _)) = rects.iter().find(|(_, r)| r.contains(pos)) {
+                    if k == FileKind::Quiz {
+                        self.quiz_cur = *i;
+                    } else {
+                        self.tc = crate::cursor::Cur { line: *i, col: 0, want: 0 };
+                    }
+                }
+            }
+        }
         // resolve link targets against this file's folder; keep only on-screen ones
         let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let clip = out.inner_rect;
