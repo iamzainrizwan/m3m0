@@ -46,6 +46,10 @@ pub struct Chat {
     pub status: Option<String>,
     pub scroll_end: bool,
     pub focus_input: bool,
+    /// vim NORMAL / VISUAL in the input box (None = typing, INSERT)
+    pub vim: Option<crate::editor::Editing>,
+    /// caret to put in the input box next frame (back to INSERT from NORMAL)
+    pub caret: Option<usize>,
 }
 
 impl Chat {

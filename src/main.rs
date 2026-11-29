@@ -225,6 +225,8 @@ struct App {
     reg: Option<editor::Reg>,
     /// V over bullets: the anchor bullet
     visual: Option<String>,
+    /// notes cursor column kept across j / k (vim's sticky column)
+    want_col: usize,
     last_change: Option<editor::Repeat>,
     /// the bullet being typed came from o (false) / O (true), for `.`
     insert_from: Option<bool>,
@@ -350,6 +352,7 @@ impl App {
             jumps: vec![],
             changes: edit::Changes::default(),
             editing: None,
+            want_col: 0,
             bridge,
             committing: None,
             pdfs,
@@ -513,18 +516,89 @@ impl App {
         let mut taken = self.data.take();
         self.reloaded = false;
         if let Some(Ok(d)) = &mut taken {
+            let normal = self.editing.as_ref().is_some_and(|e| e.mode != editor::LineMode::Insert);
             if self.focus == Focus::Chat && self.cfg.chat_open && matches!(self.overlay, Overlay::None) {
                 self.handle_chat(ctx, d, k);
-            } else if self.editing.is_some() {
+            } else if normal && matches!(self.overlay, Overlay::None) {
+                self.notes_normal(ctx, d, k);
+            } else if self.editing.is_some() && matches!(self.overlay, Overlay::None) {
                 self.handle_insert(d, k);
             } else {
                 self.handle_loaded(ctx, d, k);
             }
+            self.sync_cursor(d);
         } else {
             self.handle_loading(ctx, k);
         }
         if !self.reloaded {
             self.data = taken;
+        }
+    }
+
+    /// NORMAL / VISUAL in the notes: the line takes motions and operators on the
+    /// cursor bullet; anything else saves the bullet and runs as a bullet key.
+    fn notes_normal(&mut self, ctx: &egui::Context, d: &mut Loaded, k: K) {
+        let r = if self.pending.is_empty() { self.line_normal(d, k, true) } else { editor::Vim::Pass(1) };
+        match r {
+            editor::Vim::Done => {
+                if let Some(e) = self.editing.as_ref().filter(|e| e.mode != editor::LineMode::Insert) {
+                    self.want_col = e.sel.1;
+                }
+            }
+            editor::Vim::Line(op, n) => {
+                self.msg = None;
+                self.close_cursor(d);
+                let rows = self.week.as_ref().map(|w| note_rows(&d.kb, w, &self.folded)).unwrap_or_default();
+                let p = op.to_string();
+                self.edit_key(d, &p, K::Ch(op), n, &rows);
+            }
+            editor::Vim::Pass(n) => {
+                self.close_cursor(d);
+                if n > 1 {
+                    self.pending = format!("{n}{}", self.pending);
+                }
+                self.handle_loaded(ctx, d, k);
+            }
+        }
+    }
+
+    /// Save the notes cursor bullet (stages a change if its text changed) and close it.
+    fn close_cursor(&mut self, d: &mut Loaded) {
+        if self.editing.as_ref().is_some_and(|e| e.mode != editor::LineMode::Insert) {
+            if let Some(id) = self.finish_edit(d) {
+                if self.week.as_ref().is_some_and(|w| note_rows(&d.kb, w, &self.folded).iter().any(|r| r.0 == id)) {
+                    self.cursor_to(d, &id);
+                }
+            }
+        }
+    }
+
+    /// Keep the notes cursor open on the cursor bullet whenever the notes have
+    /// the keys (NORMAL), and closed (saved) otherwise. Insert is left alone.
+    fn sync_cursor(&mut self, d: &mut Loaded) {
+        if self.editing.as_ref().is_some_and(|e| e.mode == editor::LineMode::Insert) {
+            return;
+        }
+        let rows = self.week.as_ref().map(|w| note_rows(&d.kb, w, &self.folded)).unwrap_or_default();
+        let live = self.focus == Focus::Notes
+            && self.cards.is_none()
+            && self.review.is_none()
+            && !self.view_graph
+            && self.visual.is_none()
+            && self.committing.is_none()
+            && matches!(self.overlay, Overlay::None)
+            && !rows.is_empty();
+        let want = rows.get(self.note_cur.min(rows.len().saturating_sub(1))).map(|r| r.0.clone()).filter(|_| live);
+        if self.editing.as_ref().map(|e| &e.id) == want.as_ref() {
+            return;
+        }
+        if self.editing.is_some() {
+            let cur = self.note_cur;
+            self.finish_edit(d);
+            self.note_cur = cur;
+        }
+        if let Some(id) = want {
+            self.start_normal(d, &id, self.want_col);
         }
     }
 
@@ -682,6 +756,27 @@ impl App {
             (_, K::Ctrl('u')) => self.mv(-(HALF_PAGE as isize) * n as isize, trows.len(), nrows.len()),
             (_, K::Ch('j') | K::Down) => self.mv(n as isize, trows.len(), nrows.len()),
             (_, K::Ch('k') | K::Up) => self.mv(-(n as isize), trows.len(), nrows.len()),
+            (_, K::Ch('H')) if self.focus == Focus::Notes => {
+                if let Some((_, depth)) = nrows.get(self.note_cur) {
+                    if let Some(p) = nrows[..self.note_cur].iter().rposition(|r| r.1 < *depth) {
+                        self.note_cur = p;
+                        self.scroll_notes = true;
+                    }
+                }
+            }
+            (_, K::Ch('L')) if self.focus == Focus::Notes => {
+                if let Some((id, depth)) = nrows.get(self.note_cur).cloned() {
+                    if self.folded.remove(&id) {
+                        let rows = note_rows(&d.kb, self.week.as_deref().unwrap_or_default(), &self.folded);
+                        if rows.get(self.note_cur + 1).is_some_and(|r| r.1 > depth) {
+                            self.note_cur += 1;
+                        }
+                    } else if nrows.get(self.note_cur + 1).is_some_and(|r| r.1 > depth) {
+                        self.note_cur += 1;
+                    }
+                    self.scroll_notes = true;
+                }
+            }
             (_, K::Ch('o')) if self.focus == Focus::Tree => self.new_week(d, &trows),
             (_, K::Ch('<')) if self.focus == Focus::Tree => self.cfg.sidebar_w = (self.cfg.sidebar_w - 20.0 * n as f32).max(SIDEBAR_MIN),
             (_, K::Ch('>')) if self.focus == Focus::Tree => self.cfg.sidebar_w = (self.cfg.sidebar_w + 20.0 * n as f32).min(SIDEBAR_MAX),
@@ -1589,10 +1684,10 @@ impl eframe::App for App {
         }
 
         if self.boot.finished {
-            let mut ks = if self.editing.is_some() {
-                self.insert_keys(ctx)
-            } else if self.focus == Focus::Chat && self.cfg.chat_open {
+            let mut ks = if self.focus == Focus::Chat && self.cfg.chat_open && matches!(self.overlay, Overlay::None) {
                 self.chat_keys(ctx)
+            } else if self.editing.is_some() && matches!(self.overlay, Overlay::None) {
+                self.insert_keys(ctx)
             } else {
                 self.keys(ctx)
             };
@@ -1686,6 +1781,11 @@ impl eframe::App for App {
                     }
                 }
             }
+        }
+        // clicks, focus changes and a finished commit move the notes cursor too
+        if let Some(Ok(mut d)) = self.data.take() {
+            self.sync_cursor(&mut d);
+            self.data = Some(Ok(d));
         }
         // don't lose edits: closing with anything uncommitted refuses (a bullet
         // still being typed is staged first, so it's kept too)
@@ -1845,23 +1945,15 @@ impl App {
                 p.rect_filled(Rect::from_min_size(Pos2::new(t.right() + 1.0, r.top() + 4.0), Vec2::new(8.0, r.height() - 8.0)), 0.0, RED_CURSOR);
                 return;
             }
-            // the pill names what the keys drive right now (same source as the hint)
-            let (mode, col) = match self.context() {
-                "insert" => (" INSERT ", RED_BRIGHT),
-                "line" => (" LINE ", RED_BRIGHT),
-                "visual" => (" VISUAL ", RED_BRIGHT),
-                "vbullets" => (" V-LINE ", RED_BRIGHT),
-                "tree" => (" TREE ", RED),
-                "pdf" => (" FILES ", RED),
-                "chat" => (" CHAT ", RED_BRIGHT),
-                "review" => (" REVIEW ", RED),
-                "cards" => (" CARDS ", RED),
-                "graph" => (" GRAPH ", RED),
-                _ => (" NOTES ", RED),
-            };
-            let pill = p.text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, mode, f.clone(), BG);
+            // the pill is the vim mode; the pane the keys drive sits next to it
+            let (mode, pane) = self.mode_pane();
+            let col = if mode == "NORMAL" { RED } else { RED_BRIGHT };
+            let mode = format!(" {mode} ");
+            let pill = p.text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, &mode, f.clone(), BG);
             p.rect_filled(pill.expand2(Vec2::new(2.0, 3.0)), 0.0, col);
-            p.text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, mode, f.clone(), BG);
+            p.text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, &mode, f.clone(), BG);
+            let pane = p.text(Pos2::new(pill.right() + 10.0, r.center().y), Align2::LEFT_CENTER, pane, f.clone(), FG);
+            let pill = pane;
             let left = match (&self.msg, &self.data) {
                 (Some(m), _) => m.clone(),
                 (None, Some(Ok(_))) => {
@@ -2018,6 +2110,9 @@ impl App {
 
     /// Keys while typing in the chat box: ours are esc / enter / scroll / new chat.
     fn chat_keys(&mut self, ctx: &egui::Context) -> Vec<K> {
+        if self.chat.vim.is_some() {
+            return editor::vim_keys(ctx);
+        }
         let mut out = vec![];
         ctx.input_mut(|i| {
             i.events.retain(|e| {
@@ -2045,11 +2140,81 @@ impl App {
         out
     }
 
+    /// NORMAL / VISUAL in the chat box: the same vim line as a bullet.
+    fn chat_normal(&mut self, ctx: &egui::Context, d: &mut Loaded, k: K) {
+        let Some(vim) = self.chat.vim.take() else { return };
+        let saved = self.editing.replace(vim);
+        let r = self.line_normal(d, k, false);
+        let mut vim = std::mem::replace(&mut self.editing, saved).expect("chat line");
+        match r {
+            editor::Vim::Done => {}
+            editor::Vim::Line('d', _) => {
+                vim.hist.push((vim.buf.clone(), vim.sel.1));
+                vim.buf.clear();
+                vim.sel = (0, 0);
+            }
+            editor::Vim::Line(_, _) => {
+                self.reg = Some(editor::Reg::Text(vim.buf.clone()));
+                self.msg = Some("yanked the message".into());
+            }
+            editor::Vim::Pass(n) => {
+                self.chat.input = vim.buf.clone();
+                match k {
+                    K::Esc => {
+                        self.focus = Focus::Notes;
+                        return;
+                    }
+                    K::Ch('j' | 'k') | K::Down | K::Up => {
+                        let by = if matches!(k, K::Ch('j') | K::Down) { 60.0 } else { -60.0 } * n as f32;
+                        self.scroll_chat(ctx, by);
+                    }
+                    K::Ch('G') => self.chat.scroll_end = true,
+                    K::Ch(':' | '?') => self.handle_loaded(ctx, d, k),
+                    K::Enter | K::Tab | K::Ctrl(_) => {
+                        self.chat.vim = Some(vim);
+                        return self.handle_chat(ctx, d, k);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.chat.input = vim.buf.clone();
+        if vim.mode == editor::LineMode::Insert {
+            self.chat.caret = Some(vim.sel.1);
+        } else {
+            self.chat.vim = Some(vim);
+        }
+    }
+
+    fn scroll_chat(&mut self, ctx: &egui::Context, by: f32) {
+        ctx.data_mut(|m| {
+            let v: f32 = m.get_temp(egui::Id::new("chat-scroll")).unwrap_or(0.0);
+            m.insert_temp(egui::Id::new("chat-scroll"), (v + by).max(0.0));
+        });
+        self.chat.scroll_end = false;
+    }
+
     fn handle_chat(&mut self, ctx: &egui::Context, d: &mut Loaded, k: K) {
+        if self.chat.vim.is_some() && !matches!(k, K::Enter | K::Tab | K::Ctrl(_)) {
+            return self.chat_normal(ctx, d, k);
+        }
+        // leaving the chat by a key: next time it starts typing again
+        if matches!(k, K::Tab | K::Ctrl('a' | 'p' | 'b' | 'g' | 'f' | 't')) {
+            if let Some(v) = self.chat.vim.take() {
+                self.chat.input = v.buf;
+            }
+        }
         match k {
             // only replayed keys (M3M0_KEYS) arrive as Ch here: type them
             K::Ch(c) => self.chat.input.push(c),
-            K::Esc => self.focus = Focus::Notes,
+            // esc: NORMAL in the box (vim), caret on the last char typed
+            K::Esc => {
+                let caret = egui::TextEdit::load_state(ctx, egui::Id::new("chat-input"))
+                    .and_then(|s| s.cursor.char_range())
+                    .map(|r| r.primary.index)
+                    .unwrap_or(self.chat.input.chars().count());
+                self.chat.vim = Some(editor::Editing::plain(&self.chat.input, caret.saturating_sub(1)));
+            }
             K::Tab => self.toggle_focus(),
             K::Enter => {
                 let Some(w) = self.week.clone() else {
@@ -2063,20 +2228,20 @@ impl App {
                 }
                 let context = page_text(&d.kb, &w);
                 let rc = ctx.clone();
+                if let Some(v) = &mut self.chat.vim {
+                    self.chat.input = v.buf.clone();
+                }
                 self.chat.send(&module, &context, move || rc.request_repaint());
+                // sent from NORMAL: back to typing in the (now empty) box
+                if self.chat.vim.take().is_some() {
+                    self.chat.caret = Some(0);
+                }
             }
             K::Ctrl('n') => {
                 self.chat.reset();
                 self.msg = Some("new chat".into());
             }
-            K::Ctrl('d') | K::Ctrl('u') => {
-                let by = if matches!(k, K::Ctrl('d')) { 300.0 } else { -300.0 };
-                ctx.data_mut(|m| {
-                    let v: f32 = m.get_temp(egui::Id::new("chat-scroll")).unwrap_or(0.0);
-                    m.insert_temp(egui::Id::new("chat-scroll"), (v + by).max(0.0));
-                });
-                self.chat.scroll_end = false;
-            }
+            K::Ctrl('d') | K::Ctrl('u') => self.scroll_chat(ctx, if matches!(k, K::Ctrl('d')) { 300.0 } else { -300.0 }),
             // global toggles still work from the chat box
             K::Ctrl('a') | K::Ctrl('p') | K::Ctrl('b') | K::Ctrl('g') | K::Ctrl('f') | K::Ctrl('t') => {
                 self.focus = Focus::Notes;
@@ -2133,6 +2298,25 @@ impl App {
                     ui.label(RichText::new(status).color(RED_BRIGHT).size(11.5));
                 }
                 let id = egui::Id::new("chat-input");
+                if !focused {
+                    if let Some(v) = chat.vim.take() {
+                        chat.input = v.buf;
+                    }
+                }
+                if let Some(v) = &mut chat.vim {
+                    let resp = editor::vim_box(ui, id, v, FontId::monospace(NOTE_TEXT - 1.0), 3, true);
+                    if resp.clicked() {
+                        chat.focus_input = true;
+                    }
+                    return;
+                }
+                if let Some(c) = chat.caret.take() {
+                    if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+                        let c = egui::text::CCursor::new(c.min(chat.input.chars().count()));
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(c)));
+                        st.store(ui.ctx(), id);
+                    }
+                }
                 let out = egui::TextEdit::multiline(&mut chat.input)
                     .id(id)
                     .hint_text(RichText::new("ask claude…").color(COMMENT))
@@ -2384,11 +2568,37 @@ impl App {
         self.scroll_tree = true;
     }
 
+    /// (vim mode, pane) for the status pill.
+    fn mode_pane(&self) -> (&'static str, &'static str) {
+        let pane = match self.focus {
+            Focus::Tree => "tree",
+            Focus::Pdf => "files",
+            Focus::Chat => "chat",
+            Focus::Notes if self.review.is_some() => "review",
+            Focus::Notes if self.cards.is_some() => "cards",
+            Focus::Notes if self.view_graph => "graph",
+            Focus::Notes => "notes",
+        };
+        let mode = match self.context() {
+            "insert" | "chat" => "INSERT",
+            "visual" | "chat-visual" | "files-visual" => "VISUAL",
+            "vbullets" | "files-vline" => "V-LINE",
+            _ => "NORMAL",
+        };
+        (mode, pane)
+    }
+
     fn context(&self) -> &'static str {
-        if let Some(e) = &self.editing {
+        if self.focus == Focus::Chat && self.cfg.chat_open {
+            match self.chat.vim.as_ref().map(|e| e.mode) {
+                None => "chat",
+                Some(editor::LineMode::Visual(_)) => "chat-visual",
+                Some(_) => "chat-normal",
+            }
+        } else if let Some(e) = &self.editing {
             match e.mode {
                 editor::LineMode::Insert => "insert",
-                editor::LineMode::Normal => "line",
+                editor::LineMode::Normal => "notes",
                 editor::LineMode::Visual(_) => "visual",
             }
         } else if self.visual.is_some() && self.focus == Focus::Notes {

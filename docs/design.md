@@ -47,6 +47,8 @@ Git-like because writing to the RemNote database is risky.
 
 - Outliner (bullets, indent, collapse), vim keys, rendered when the cursor is
   elsewhere and raw only on the focused bullet (per-block live preview).
+- One vim model across every pane (cursor, NORMAL / INSERT / VISUAL):
+  `docs/vim.md`.
 - Must support: LaTeX, images, cloze, `::` `;;` `>>` `<>` `>>>` cards,
   `[[references]]`, headings, inline code, and longer code blocks.
 - LaTeX renders inline and should look like KaTeX, "so it looks the same here

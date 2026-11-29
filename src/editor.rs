@@ -44,6 +44,16 @@ pub enum LineMode {
     Visual(usize),
 }
 
+/// What a key did in vim normal / visual inside a line (`line_normal`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Vim {
+    Done,
+    /// not a command inside the line: the caller handles the key (with this count)
+    Pass(usize),
+    /// dd / yy: the whole line (bullet), `count` times
+    Line(char, usize),
+}
+
 /// What y / d put away, for p / P.
 #[derive(Clone)]
 pub enum Reg {
@@ -61,6 +71,13 @@ pub enum Repeat {
 }
 
 impl Editing {
+    /// A plain vim line (the chat box) in NORMAL, caret at `caret`.
+    pub fn plain(text: &str, caret: usize) -> Editing {
+        let n = text.chars().count();
+        let c = caret.min(n.saturating_sub(1));
+        let orig = rich::Line { kind: rich::Kind::Plain, front: vec![], back: vec![] };
+        Editing { id: String::new(), buf: text.to_owned(), side: rich::Side::default(), orig, fresh: false, created: false, ac: None, sel: (c, c), push: true, undo: None, slash: None, mode: LineMode::Normal, op: String::new(), list: None, hist: vec![], start: text.to_owned() }
+    }
     /// anything here that isn't staged yet: a new bullet, or text changed since editing began
     pub fn unsaved(&self) -> bool {
         self.created || self.buf != self.start
@@ -90,6 +107,48 @@ impl Editing {
     }
 }
 
+/// Keys in vim NORMAL / VISUAL (a bullet, the chat box): every key is a command.
+pub fn vim_keys(ctx: &egui::Context) -> Vec<K> {
+    let mut out = vec![];
+    ctx.input_mut(|i| {
+        let mods = i.modifiers;
+                i.events.retain(|e| match e {
+                    egui::Event::Text(t) if !mods.ctrl && !mods.alt => {
+                        out.extend(t.chars().map(K::Ch));
+                        false
+                    }
+                    egui::Event::Key { key, pressed, modifiers, .. } => {
+                        use egui::Key as E;
+                        let k = match key {
+                            E::Escape => Some(K::Esc),
+                            E::Enter => Some(K::Enter),
+                            E::Backspace => Some(K::Back),
+                            E::Tab if modifiers.shift => Some(K::ShiftTab),
+                            E::Tab => Some(K::Tab),
+                            E::ArrowLeft => Some(K::Left),
+                            E::ArrowRight => Some(K::Right),
+                            E::ArrowUp => Some(K::Up),
+                            E::ArrowDown => Some(K::Down),
+                            // ctrl / alt + letter: app keys (ctrl-d, ctrl-t, alt-j ...); the rest (zoom) stays egui's
+                            _ if (modifiers.ctrl || modifiers.alt) && !modifiers.shift && key.name().len() == 1 => {
+                                let c = key.name().to_ascii_lowercase().chars().next().unwrap_or(' ');
+                                Some(if modifiers.ctrl { K::Ctrl(c) } else { K::Alt(c) })
+                            }
+                            _ if modifiers.ctrl || modifiers.alt => return true,
+                            _ => None,
+                        };
+                        if let (Some(k), true) = (k, *pressed) {
+                            out.push(k);
+                        }
+                        false
+                    }
+                    egui::Event::Paste(_) | egui::Event::Cut | egui::Event::Copy => false,
+                    _ => true,
+                });
+    });
+    out
+}
+
 /// [[ autocomplete: matches for the text typed after the last unclosed `[[`.
 pub struct Ac {
     pub start: usize, // char index of the `[[`
@@ -113,42 +172,12 @@ impl App {
     /// box keeps arrows, selection, paste, delete and shift-enter.
     pub(super) fn insert_keys(&mut self, ctx: &egui::Context) -> Vec<K> {
         let menu = self.editing.as_ref().is_some_and(|e| e.ac.as_ref().is_some_and(|a| !a.items.is_empty()) || e.slash_items().is_some());
-        let vim = self.editing.as_ref().is_some_and(|e| e.mode != LineMode::Insert);
+        if self.editing.as_ref().is_some_and(|e| e.mode != LineMode::Insert) {
+            return vim_keys(ctx);
+        }
         let mut out = vec![];
         ctx.input_mut(|i| {
             let mods = i.modifiers;
-            if vim {
-                // vim normal / visual in the line: every key is a command
-                i.events.retain(|e| match e {
-                    egui::Event::Text(t) if !mods.ctrl && !mods.alt => {
-                        out.extend(t.chars().map(K::Ch));
-                        false
-                    }
-                    egui::Event::Key { key, pressed, modifiers, .. } => {
-                        use egui::Key as E;
-                        let k = match key {
-                            E::Escape => Some(K::Esc),
-                            E::Enter => Some(K::Enter),
-                            E::Backspace => Some(K::Back),
-                            E::Tab if modifiers.shift => Some(K::ShiftTab),
-                            E::Tab => Some(K::Tab),
-                            E::ArrowLeft => Some(K::Left),
-                            E::ArrowRight => Some(K::Right),
-                            E::ArrowUp => Some(K::Up),
-                            E::ArrowDown => Some(K::Down),
-                            _ if modifiers.ctrl || modifiers.alt => return true,
-                            _ => None,
-                        };
-                        if let (Some(k), true) = (k, *pressed) {
-                            out.push(k);
-                        }
-                        false
-                    }
-                    egui::Event::Paste(_) | egui::Event::Cut | egui::Event::Copy => false,
-                    _ => true,
-                });
-                return;
-            }
             i.events.retain(|e| {
                 if let egui::Event::Text(t) = e {
                     if !mods.ctrl && !mods.alt {
@@ -200,6 +229,17 @@ impl App {
         self.focus = Focus::Notes;
     }
 
+    /// The notes cursor: NORMAL on bullet `id`, block cursor at char `col`.
+    pub(super) fn start_normal(&mut self, d: &Loaded, id: &str, col: usize) {
+        self.start_edit(d, id, false, false);
+        if let Some(e) = &mut self.editing {
+            let c = col.min(e.buf.chars().count().saturating_sub(1));
+            e.mode = LineMode::Normal;
+            e.sel = (c, c);
+            e.hist.clear();
+        }
+    }
+
     /// Parse the buffer back and stage an Update if anything changed.
     /// Returns the rem id, or None if it was a blank new rem that got dropped.
     pub(super) fn finish_edit(&mut self, d: &mut Loaded) -> Option<String> {
@@ -212,6 +252,10 @@ impl App {
         if e.created && e.buf.trim().is_empty() {
             self.changes.drop_create(&mut d.kb, &e.id); // drop the Create
             return None;
+        }
+        // untouched (the notes cursor passing over): nothing to stage, never re-parse
+        if !e.created && e.buf == e.start && e.list.is_none() {
+            return Some(e.id);
         }
         let near = e.id.clone();
         let line = rich::text_to_line(&e.buf, &|n| d.kb.resolve(n, Some(&near)), &e.side, &mut cloze_id);
@@ -521,8 +565,10 @@ impl App {
 
     /// vim normal / visual inside the line being edited:
     /// `[count] [op [count]] motion | text object`, plus x X r ~ s S D C p P u.
-    fn line_normal(&mut self, d: &mut Loaded, k: K) {
-        let Some(e) = &mut self.editing else { return };
+    /// `bullets`: the line is a bullet (dd / yy / p of bullets / o / V / u with
+    /// nothing changed are the caller's), else a plain box (the chat input).
+    pub(super) fn line_normal(&mut self, d: &mut Loaded, k: K, bullets: bool) -> Vim {
+        let Some(e) = &mut self.editing else { return Vim::Pass(1) };
         let mode = e.mode;
         let visual = matches!(mode, LineMode::Visual(_));
         // keys that aren't commands in the line
@@ -532,32 +578,42 @@ impl App {
                     e.op.clear();
                 } else if visual {
                     e.mode = LineMode::Normal;
-                } else if let Some(id) = self.finish_edit(d) {
-                    self.cursor_to(d, &id);
+                } else {
+                    return Vim::Pass(1);
                 }
-                return;
+                return Vim::Done;
             }
-            K::Up | K::Down | K::Enter => return self.leave_line(d, if matches!(k, K::Up) { -1 } else { 1 }),
             _ => {}
         }
         let c = match k {
             K::Ch(c) => c,
             K::Left | K::Back => 'h',
             K::Right => 'l',
-            _ => return,
+            _ => {
+                e.op.clear();
+                return Vim::Pass(1);
+            }
         };
         e.op.push(c);
         let parsed = typing::parse(&e.op, visual);
         if parsed == typing::Parsed::More {
-            return;
+            return Vim::Done;
         }
-        e.op.clear();
+        let typed = std::mem::take(&mut e.op);
         let cs: Vec<char> = e.buf.chars().collect();
         let n = cs.len();
         let last = n.saturating_sub(1);
         let caret = e.sel.1.min(last);
         match parsed {
-            typing::Parsed::More | typing::Parsed::Bad => {}
+            typing::Parsed::More => {}
+            typing::Parsed::Bad => {
+                // a plain key we don't know (after an optional count) is the caller's;
+                // a broken operator (dj) is swallowed
+                let digits: String = typed.chars().take_while(char::is_ascii_digit).collect();
+                if typed.chars().count() == digits.chars().count() + 1 {
+                    return Vim::Pass(digits.parse().unwrap_or(1).max(1));
+                }
+            }
             typing::Parsed::Move { count, op, target } => {
                 use typing::Target as T;
                 // text objects in visual mode select
@@ -567,7 +623,7 @@ impl App {
                         e.sel = (z - 1, z - 1);
                         e.push = true;
                     }
-                    return;
+                    return Vim::Done;
                 }
                 let range: Option<(usize, usize)> = match target {
                     T::Line => Some((0, n)),
@@ -600,14 +656,7 @@ impl App {
                             e.push = true;
                         }
                     }
-                    Some('d') if target == T::Line => {
-                        let (id, created) = (e.id.clone(), e.created);
-                        self.editing = None;
-                        self.reg = Some(Reg::Bullets(clip(&d.kb, std::slice::from_ref(&id))));
-                        if !(created && self.changes.drop_create(&mut d.kb, &id)) {
-                            self.delete(d, &id);
-                        }
-                    }
+                    Some(op @ ('d' | 'y')) if target == T::Line => return Vim::Line(op, count),
                     Some(op) => {
                         if let Some((a, z)) = range {
                             self.line_op(op, a, z);
@@ -615,8 +664,13 @@ impl App {
                     }
                 }
             }
-            typing::Parsed::Other { count, key, arg } => self.line_other(d, key, count, arg, &cs, caret),
+            typing::Parsed::Other { count, key, arg } => {
+                if !self.line_other(d, key, count, arg, &cs, caret, bullets) {
+                    return Vim::Pass(count);
+                }
+            }
         }
+        Vim::Done
     }
 
     /// d / c / y over chars a..z of the line being edited.
@@ -650,8 +704,10 @@ impl App {
     }
 
     /// Line-mode commands that aren't motions.
-    fn line_other(&mut self, d: &mut Loaded, key: char, count: usize, arg: Option<char>, cs: &[char], caret: usize) {
-        let Some(e) = &mut self.editing else { return };
+    /// Returns false for keys that aren't line commands (the caller's).
+    #[allow(clippy::too_many_arguments)]
+    fn line_other(&mut self, d: &mut Loaded, key: char, count: usize, arg: Option<char>, cs: &[char], caret: usize, bullets: bool) -> bool {
+        let Some(e) = &mut self.editing else { return false };
         let n = cs.len();
         let visual = match e.mode {
             LineMode::Visual(a) => Some((a.min(caret), (a.max(caret) + 1).min(n))),
@@ -728,6 +784,8 @@ impl App {
                     z
                 });
             }
+            // nothing changed in the bullet: u undoes staged changes (the caller's)
+            ('u', _) if bullets && e.buf == e.start => return false,
             ('u', _) => match e.hist.pop() {
                 Some((b, c)) => {
                     e.buf = b;
@@ -738,11 +796,13 @@ impl App {
                 }
                 None => self.msg = Some("nothing to undo in this line".into()),
             },
+            // bullets yanked linewise paste as bullets (the caller's)
+            ('p' | 'P', _) if bullets && !matches!(self.reg, Some(Reg::Text(_))) => return false,
             ('p' | 'P', _) => {
                 let t = match &self.reg {
                     Some(Reg::Text(t)) => t.clone(),
                     Some(Reg::Bullets(b)) => b.iter().filter(|x| x.1.is_none()).map(|x| rich::plain(&x.2.line().front, &|r| d.kb.name(r))).collect::<Vec<_>>().join(" "),
-                    None => return,
+                    None => return true,
                 };
                 let t = t.repeat(count);
                 let at = if key == 'p' && n > 0 { caret + 1 } else { caret };
@@ -754,31 +814,9 @@ impl App {
                     (at + t.chars().count()).saturating_sub(1)
                 });
             }
-            ('o', None) => {
-                e.sel = (n, n);
-                e.mode = LineMode::Insert;
-                self.enter(d);
-            }
-            ('V', _) => {
-                if let Some(id) = self.finish_edit(d) {
-                    self.cursor_to(d, &id);
-                    self.visual = Some(id);
-                }
-            }
-            ('j', _) => self.leave_line(d, count as isize),
-            ('k', _) => self.leave_line(d, -(count as isize)),
-            _ => {}
+            _ => return false,
         }
-    }
-
-    /// Save the line and move the bullet cursor by `by`.
-    fn leave_line(&mut self, d: &mut Loaded, by: isize) {
-        if let Some(id) = self.finish_edit(d) {
-            self.cursor_to(d, &id);
-            let page = self.week.clone().unwrap_or_default();
-            let len = note_rows(&d.kb, &page, &self.folded).len();
-            self.note_cur = (self.note_cur as isize + by).clamp(0, len as isize - 1) as usize;
-        }
+        true
     }
 
     fn parent_pos(d: &Loaded, id: &str) -> Option<(String, usize)> {
@@ -1037,8 +1075,7 @@ impl App {
 
     pub(super) fn handle_insert(&mut self, d: &mut Loaded, k: K) {
         if self.editing.as_ref().is_some_and(|e| e.mode != LineMode::Insert) {
-            self.line_normal(d, k);
-            return;
+            return; // NORMAL / VISUAL go through App::handle (notes_normal)
         }
         // autocomplete navigation / accept
         if let Some(e) = &mut self.editing {
@@ -1223,11 +1260,59 @@ pub fn edit_bullet(ui: &mut egui::Ui) {
     ui.add_space(-ui.spacing().item_spacing.x);
 }
 
+/// A vim line in NORMAL / VISUAL: the text box only shows it, we own the caret
+/// (block cursor) and the selection. Clicks move the caret.
+pub fn vim_box(ui: &mut egui::Ui, id: egui::Id, e: &mut Editing, font: FontId, rows: usize, frame: bool) -> egui::Response {
+    ui.visuals_mut().text_cursor.stroke.color = Color32::TRANSPARENT;
+    let size = font.size;
+    // read-only: in NORMAL only vim commands change the text, never a stray event
+    let mut shown: &str = &e.buf;
+    let out = egui::TextEdit::multiline(&mut shown)
+        .id(id)
+        .font(font)
+        .text_color(FG_BRIGHT)
+        .desired_rows(rows)
+        .desired_width(f32::INFINITY)
+        .frame(frame)
+        .margin(if frame { egui::Margin::symmetric(4, 2) } else { egui::Margin::ZERO })
+        .lock_focus(true)
+        .show(ui);
+    let n = e.buf.chars().count();
+    if out.response.clicked() {
+        if let Some(r) = out.cursor_range {
+            let c = r.primary.ccursor.index.min(n.saturating_sub(1));
+            e.sel = (c, c);
+        }
+    }
+    let c = e.sel.1.min(n.saturating_sub(1));
+    let (a, z) = match e.mode {
+        LineMode::Visual(a) => (a.min(c), (a.max(c) + 1).min(n)),
+        _ => (c, c),
+    };
+    let mut st = out.state.clone();
+    st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(z))));
+    st.store(ui.ctx(), id);
+    e.push = false;
+    e.fresh = false;
+    if e.mode == LineMode::Normal {
+        let at = |i: usize| out.galley.pos_from_ccursor(CCursor::new(i)).translate(out.galley_pos.to_vec2());
+        let r = at(c);
+        let nx = at(c + 1);
+        let w = if c < n && (nx.min.y - r.min.y).abs() < 1.0 && nx.min.x > r.min.x { nx.min.x - r.min.x } else { size * 0.6 };
+        ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(w, r.height())), 0.0, RED_CURSOR.gamma_multiply(0.55));
+    }
+    if !out.response.has_focus() {
+        out.response.request_focus();
+    }
+    out.response
+}
+
 /// The text box for the bullet being edited, plus the [[ autocomplete popup.
 pub fn edit_ui(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb) {
     let id = egui::Id::new(EDIT_ID);
     if e.mode != LineMode::Insert {
-        ui.visuals_mut().text_cursor.stroke.color = Color32::TRANSPARENT;
+        vim_box(ui, id, e, FontId::monospace(NOTE_TEXT), 1, false);
+        return;
     }
     let out = egui::TextEdit::multiline(&mut e.buf)
         .id(id)
@@ -1240,36 +1325,6 @@ pub fn edit_ui(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb) {
         .lock_focus(true)
         .show(ui);
     let n = e.buf.chars().count();
-    if e.mode != LineMode::Insert {
-        // vim normal / visual: we own the caret; the box only shows it
-        if out.response.clicked() {
-            if let Some(r) = out.cursor_range {
-                let c = r.primary.ccursor.index.min(n.saturating_sub(1));
-                e.sel = (c, c);
-            }
-        }
-        let c = e.sel.1.min(n.saturating_sub(1));
-        let (a, z) = match e.mode {
-            LineMode::Visual(a) => (a.min(c), (a.max(c) + 1).min(n)),
-            _ => (c, c),
-        };
-        let mut st = out.state.clone();
-        st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(z))));
-        st.store(ui.ctx(), id);
-        e.push = false;
-        e.fresh = false;
-        if e.mode == LineMode::Normal {
-            let at = |i: usize| out.galley.pos_from_ccursor(CCursor::new(i)).translate(out.galley_pos.to_vec2());
-            let r = at(c);
-            let nx = at(c + 1);
-            let w = if c < n && (nx.min.y - r.min.y).abs() < 1.0 && nx.min.x > r.min.x { nx.min.x - r.min.x } else { NOTE_TEXT * 0.6 };
-            ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(w, r.height())), 0.0, RED_CURSOR.gamma_multiply(0.55));
-        }
-        if !out.response.has_focus() {
-            out.response.request_focus();
-        }
-        return;
-    }
     if e.push {
         e.push = false;
         e.fresh = false;
