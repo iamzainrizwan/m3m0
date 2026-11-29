@@ -99,6 +99,13 @@ markdown, JSON, images, text. Quiz strings are LaTeX text mode outside
 A RemNote module rem (`FC2`) maps to the uni-git folder (`fc2`) by lowercased
 name; `Week N - …` maps to `week-NN`. An override file covers mismatches.
 
+A module is a top-level rem with `Week…` children, plus modules made in m3m0
+(tree `O`, kept in config's `modules` so they list while empty). Weeks are
+found by name everywhere (`kb::is_week`), so renaming (tree `r`, or the title
+banner above the notes) keeps `Week <number>` and refuses a number already
+taken. A module with no uni-git folder hides the week files, Claude cards and
+chat.
+
 ## platform
 
 - Rust + egui ("Rust would be interesting"). Not Tauri (that's a webview again).

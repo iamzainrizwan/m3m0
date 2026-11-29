@@ -246,14 +246,24 @@ impl Kb {
         key
     }
 
-    /// Top-level rems that hold "Week ..." children: the uni modules.
-    pub fn modules(&self) -> Vec<String> {
+    /// Top-level rems that hold "Week ..." children (the uni modules), plus
+    /// `extra` (modules made in m3m0, shown while they have no weeks yet).
+    pub fn modules(&self, extra: &[String]) -> Vec<String> {
         self.children(None)
             .iter()
-            .filter(|r| self.children(Some(r)).iter().any(|k| self.name(k).starts_with("Week")))
+            .filter(|r| extra.contains(r) || self.children(Some(r)).iter().any(|k| self.is_week(k)))
             .cloned()
             .collect()
     }
+
+    /// A week page: a rem whose name starts with "Week". Every week check goes here.
+    pub fn is_week(&self, i: &str) -> bool {
+        is_week_name(&self.name(i))
+    }
+}
+
+pub fn is_week_name(name: &str) -> bool {
+    name.trim_start().starts_with("Week")
 }
 
 // --- lines (rich model) -----------------------------------------------------------

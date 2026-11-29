@@ -110,6 +110,8 @@ const BAR_H: f32 = 34.0;
 const STATUS_H: f32 = 24.0;
 const TREE_TEXT: f32 = 14.5;
 const NOTE_TEXT: f32 = 15.0;
+/// the page title banner
+const TITLE_TEXT: f32 = 30.0;
 const HEADINGS: [f32; 5] = [21.0, 18.5, 17.0, 16.0, 15.5];
 /// Max width of the note column, so lines stay readable on wide windows.
 const MEASURE: f32 = 860.0;
@@ -121,6 +123,8 @@ const HALF_PAGE: usize = 12;
 struct Loaded {
     kb: Kb,
     mods: Vec<String>,
+    /// (staged version, staged count, extra modules) `mods` was worked out for
+    mods_ver: Option<(u64, usize, usize)>,
     db: PathBuf,
     log: Vec<(bool, String)>,
 }
@@ -149,6 +153,29 @@ enum Overlay {
     /// gb: rems referencing the cursor bullet, then the page
     /// (id, text, page name, references the page rather than the bullet)
     Back { items: Vec<(String, String, String, bool)>, cur: usize, what: String },
+    /// a name typed in the status line: new week / module, rename
+    Prompt { what: Prompt, text: String, caret: usize },
+}
+
+/// What a name prompt is for.
+#[derive(Clone)]
+enum Prompt {
+    /// tree o: a week under this module, at this position
+    NewWeek { module: String, pos: usize },
+    /// tree O / :module
+    NewModule,
+    /// tree r: rename this week or module
+    Rename(String),
+}
+
+impl Prompt {
+    fn label(&self) -> &'static str {
+        match self {
+            Prompt::NewWeek { .. } => "new week",
+            Prompt::NewModule => "new module",
+            Prompt::Rename(_) => "rename",
+        }
+    }
 }
 
 /// Actions that need the loaded data, queued during key handling (when the
@@ -161,6 +188,7 @@ enum Deferred {
     Goto(String),
     Review(Option<String>),
     Stage(String),
+    Prompt(Prompt, String),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -241,12 +269,18 @@ struct App {
     inhibit: inhibit::Inhibit,
     /// grades still in flight after leaving review
     grading: Vec<mpsc::Receiver<(String, Result<serde_json::Value, String>)>>,
+    /// the open week's module when it has no uni-git folder: week files, claude
+    /// cards and chat are hidden. Worked out for (week, module name) `uni_for`.
+    no_uni: Option<String>,
+    uni_for: Option<(String, String)>,
+    /// the notes cursor is on the page title (the banner above the bullets)
+    on_title: bool,
 }
 
 fn load(db: Option<PathBuf>) -> Result<Loaded, String> {
     let db = db.ok_or("no RemNote database found under ~/remnote (try :db)")?;
     let kb = Kb::load(&db)?;
-    let mods = kb.modules();
+    let mods = kb.modules(&Config::load().modules);
     let files = walk(&kb::home().join("uni-git"));
     let pdfs = files.iter().filter(|p| p.extension().is_some_and(|e| e == "pdf")).count();
     let decks = files.iter().filter(|p| p.to_string_lossy().ends_with("-flashcards.md")).count();
@@ -258,7 +292,7 @@ fn load(db: Option<PathBuf>) -> Result<Loaded, String> {
         (true, format!("uni-git  {pdfs} pdfs · {decks} claude decks")),
         (false, "sync bridge  offline (phase 0)".to_owned()),
     ];
-    Ok(Loaded { kb, mods, db, log })
+    Ok(Loaded { kb, mods, mods_ver: None, db, log })
 }
 
 fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
@@ -285,11 +319,11 @@ fn bold() -> FontFamily {
 /// Rows of the sidebar: (rem id, is_module).
 fn tree_rows(d: &Loaded, open: &HashSet<String>) -> Vec<(String, bool)> {
     let mut v = vec![];
-    for m in &d.mods {
+    for m in d.mods.iter().filter(|m| d.kb.q.contains_key(*m)) {
         v.push((m.clone(), true));
         if open.contains(m) {
             for w in d.kb.children(Some(m)) {
-                if d.kb.name(w).starts_with("Week") {
+                if d.kb.is_week(w) {
                     v.push((w.clone(), false));
                 }
             }
@@ -381,6 +415,9 @@ impl App {
             due: (f64::NEG_INFINITY, Default::default()),
             graded: HashSet::new(),
             grading: vec![],
+            no_uni: None,
+            uni_for: None,
+            on_title: false,
             inhibit: inhibit::Inhibit::default(),
         }
     }
@@ -395,30 +432,27 @@ impl App {
         rx
     }
 
-    /// Tree `o`: stage the next "Week N - title" (a RemNote document) after the
-    /// module's last week, and open it. Number and title come from
-    /// uni-git/<module>/data/module.json when there is one (reading weeks skipped).
-    fn new_week(&mut self, d: &mut Loaded, trows: &[(String, bool)]) {
+    /// The module of tree row `self.tree_cur` (the row itself, or the module above a week).
+    fn tree_module(&self, trows: &[(String, bool)]) -> Option<String> {
+        let (id, is_mod) = trows.get(self.tree_cur)?.clone();
+        if is_mod {
+            return Some(id);
+        }
+        trows[..self.tree_cur].iter().rposition(|r| r.1).map(|p| trows[p].0.clone())
+    }
+
+    /// Tree `o`: prompt for the next "Week N - title" after the module's last
+    /// week (number and title from uni-git/<module>/data/module.json when there
+    /// is one, reading weeks skipped; editable), then stage it as a RemNote document.
+    fn new_week(&mut self, d: &Loaded, trows: &[(String, bool)]) {
         if self.committing.is_some() {
             self.msg = Some("committing… try again when it's done".into());
             return;
         }
-        let Some((id, is_mod)) = trows.get(self.tree_cur).cloned() else { return };
-        let m = if is_mod {
-            id
-        } else {
-            match trows[..self.tree_cur].iter().rposition(|r| r.1) {
-                Some(p) => trows[p].0.clone(),
-                None => return,
-            }
-        };
+        let Some(m) = self.tree_module(trows) else { return };
         let kids = d.kb.children(Some(&m)).to_vec();
-        let num = |k: &String| -> Option<u32> {
-            let rest = d.kb.name(k).strip_prefix("Week")?.trim_start().to_owned();
-            rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
-        };
-        let last = kids.iter().filter_map(num).max().unwrap_or(0);
-        let pos = kids.iter().rposition(|k| d.kb.name(k).starts_with("Week")).map_or(kids.len(), |i| i + 1);
+        let last = kids.iter().filter_map(|k| pdf::week_number(&d.kb.name(k))).max().unwrap_or(0);
+        let pos = kids.iter().rposition(|k| d.kb.is_week(k)).map_or(kids.len(), |i| i + 1);
         // uni-git/<module>/data/module.json: skip reading weeks, take the title
         let mjson = pdf::uni_dir().join(d.kb.name(&m).to_lowercase()).join("data/module.json");
         let weeks: Vec<serde_json::Value> = std::fs::read_to_string(&mjson)
@@ -431,24 +465,103 @@ impl App {
         while entry(next).is_some_and(|w| w.get("reading_week").and_then(|x| x.as_bool()) == Some(true)) {
             next += 1;
         }
-        let name = match entry(next).and_then(|w| w.get("title")).and_then(|t| t.as_str()) {
+        let text = match entry(next).and_then(|w| w.get("title")).and_then(|t| t.as_str()) {
             Some(t) => format!("Week {next} - {t}"),
-            None => format!("Week {next}"),
+            None => format!("Week {next} - "),
         };
-        let wid = self.changes.tmp_id();
-        let line = edit::LineJson { kind: "plain".into(), front: serde_json::json!([name]), back: serde_json::json!([]), doc: true, list: None };
-        self.changes.apply(&mut d.kb, edit::Op::Create { id: wid.clone(), parent: m.clone(), pos, line });
-        self.open_mods.insert(m);
-        self.tree_cur = tree_rows(d, &self.open_mods).iter().position(|r| r.0 == wid).unwrap_or(self.tree_cur);
-        self.scroll_tree = true;
-        self.open_week(wid);
-        self.msg = Some(format!("staged {name} · o to start writing · :w to commit"));
+        self.prompt(Prompt::NewWeek { module: m, pos }, text);
+    }
+
+    /// Hide the uni-git panes for a module without a uni-git folder (looked up
+    /// again when the week or the module's name changes).
+    fn refresh_uni(&mut self, d: &Loaded) {
+        let m = self.week.as_ref().and_then(|w| d.kb.module_of(w)).filter(|m| d.mods.contains(m));
+        let key = self.week.clone().zip(m.map(|m| d.kb.name(&m)));
+        if self.uni_for == key {
+            return;
+        }
+        self.no_uni = key.as_ref().map(|k| k.1.clone()).filter(|n| !pdf::uni_dir().join(n.to_lowercase()).is_dir());
+        self.uni_for = key;
+        if self.no_uni.is_some() {
+            if matches!(self.focus, Focus::Pdf | Focus::Chat) {
+                self.focus = Focus::Notes;
+            }
+            self.cards = None;
+        }
+    }
+
+    /// The uni-git panes are hidden here: say so (true = the key is used up).
+    fn no_uni_says(&mut self) -> bool {
+        match &self.no_uni {
+            Some(m) => {
+                self.msg = Some(format!("{m} has no uni-git folder, so no week files, claude cards or chat"));
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn prompt(&mut self, what: Prompt, text: String) {
+        let caret = text.chars().count();
+        self.overlay = Overlay::Prompt { what, text, caret };
+    }
+
+    /// Enter in a name prompt. Err = what's wrong with the name (the prompt stays open).
+    fn prompt_done(&mut self, d: &mut Loaded, what: &Prompt, text: &str) -> Result<(), String> {
+        let text = text.trim();
+        if self.committing.is_some() {
+            return Err("committing… try again when it's done".into());
+        }
+        match what {
+            Prompt::NewWeek { module, pos } => {
+                // "Week 4 - " left untitled: just "Week 4"
+                let text = text.trim_end_matches(" -").trim_end();
+                week_name_problem(&d.kb, module, text, None).map_or(Ok(()), Err)?;
+                let wid = self.changes.tmp_id();
+                let line = edit::LineJson { kind: "plain".into(), front: serde_json::json!([text]), back: serde_json::json!([]), doc: true, list: None };
+                self.changes.apply(&mut d.kb, edit::Op::Create { id: wid.clone(), parent: module.clone(), pos: *pos, line });
+                self.open_mods.insert(module.clone());
+                self.tree_cur = tree_rows(d, &self.open_mods).iter().position(|r| r.0 == wid).unwrap_or(self.tree_cur);
+                self.scroll_tree = true;
+                self.open_week(wid);
+                self.msg = Some(format!("staged {text} · l / tab to the notes, o to start writing · :w to commit"));
+            }
+            Prompt::NewModule => {
+                module_name_problem(d, text, None).map_or(Ok(()), Err)?;
+                let top = d.kb.children(None);
+                let pos = top.iter().rposition(|t| d.mods.contains(t)).map_or(top.len(), |i| i + 1);
+                let id = self.changes.tmp_id();
+                let line = edit::LineJson { kind: "plain".into(), front: serde_json::json!([text]), back: serde_json::json!([]), doc: true, list: None };
+                self.changes.apply(&mut d.kb, edit::Op::Create { id: id.clone(), parent: String::new(), pos, line });
+                self.cfg.modules.push(id.clone());
+                d.mods = d.kb.modules(&self.cfg.modules);
+                self.focus = Focus::Tree;
+                self.tree_cur = tree_rows(d, &self.open_mods).iter().position(|r| r.0 == id).unwrap_or(self.tree_cur);
+                self.scroll_tree = true;
+                self.msg = Some(format!("staged module {text} · o for its first week · :w to commit"));
+            }
+            Prompt::Rename(id) => {
+                if !d.kb.q.contains_key(id) {
+                    return Ok(());
+                }
+                if d.kb.name(id) == text {
+                    return Ok(());
+                }
+                rename_problem(d, id, text).map_or(Ok(()), Err)?;
+                let before = edit::LineJson::of(&d.kb.line_of(id));
+                let after = edit::LineJson { front: serde_json::json!([text]), ..before.clone() };
+                self.changes.apply(&mut d.kb, edit::Op::Update { id: id.clone(), before, after });
+                self.msg = Some(format!("renamed to {text} · u undoes · :w to commit"));
+            }
+        }
+        Ok(())
     }
 
     fn open_week(&mut self, w: String) {
         if self.week.as_ref() != Some(&w) {
             self.week = Some(w);
             self.note_cur = 0;
+            self.on_title = false;
             self.scroll_notes = true;
         }
         self.focus = Focus::Notes;
@@ -549,6 +662,16 @@ impl App {
                     self.want_col = e.sel.1;
                 }
             }
+            editor::Vim::Line(op, _) if self.on_title => {
+                if op == 'y' {
+                    if let Some(e) = &self.editing {
+                        self.reg = Some(editor::Reg::Text(e.buf.clone()));
+                        self.msg = Some("yanked the title".into());
+                    }
+                } else {
+                    self.msg = Some("the title stays: S or cc to retype it".into());
+                }
+            }
             editor::Vim::Line(op, n) => {
                 self.msg = None;
                 self.close_cursor(d);
@@ -557,11 +680,17 @@ impl App {
                 self.edit_key(d, &p, K::Ch(op), n, &rows);
             }
             editor::Vim::Pass(n) => {
+                self.msg = None;
                 self.close_cursor(d);
+                // saving the title can refuse a bad name: keep that message
+                let said = self.msg.take();
                 if n > 1 {
                     self.pending = format!("{n}{}", self.pending);
                 }
                 self.handle_loaded(ctx, d, k);
+                if self.msg.is_none() {
+                    self.msg = said;
+                }
             }
         }
     }
@@ -590,9 +719,16 @@ impl App {
             && !self.view_graph
             && self.visual.is_none()
             && self.committing.is_none()
-            && matches!(self.overlay, Overlay::None)
-            && !rows.is_empty();
-        let want = rows.get(self.note_cur.min(rows.len().saturating_sub(1))).map(|r| r.0.clone()).filter(|_| live);
+            && matches!(self.overlay, Overlay::None);
+        // an empty page has only its title to stand on
+        if rows.is_empty() {
+            self.on_title = true;
+        }
+        let want = match &self.week {
+            Some(w) if self.on_title => Some(w.clone()),
+            _ => rows.get(self.note_cur.min(rows.len().saturating_sub(1))).map(|r| r.0.clone()),
+        }
+        .filter(|_| live);
         if self.editing.as_ref().map(|e| &e.id) == want.as_ref() {
             return;
         }
@@ -636,7 +772,15 @@ impl App {
 
         let trows = tree_rows(d, &self.open_mods);
         let nrows = self.week.as_ref().map(|w| note_rows(&d.kb, w, &self.folded)).unwrap_or_default();
+        // on the title, bullet keys have no bullet (o / O start the first one)
+        let title = self.on_title && self.focus == Focus::Notes && self.cards.is_none() && !self.view_graph && self.review.is_none();
+        let nlen = nrows.len();
+        let nrows = if title { vec![] } else { nrows };
 
+        let uni_key = matches!(k, K::Ctrl('f' | 'a' | 'p')) || (prefix == "g" && matches!(k, K::Ch('a' | 'l')));
+        if uni_key && self.focus != Focus::Chat && self.no_uni_says() {
+            return;
+        }
         if let K::Ctrl('f') = k {
             if self.cards.is_some() {
                 self.cards = None;
@@ -715,7 +859,7 @@ impl App {
             return;
         }
         match (prefix.as_str(), k) {
-            ("g", K::Ch('g')) => self.jump(0, trows.len(), nrows.len()),
+            ("g", K::Ch('g')) => self.jump(0, trows.len(), nlen),
             ("g", K::Ch('d')) if self.focus == Focus::Notes => {
                 // go to the [[ref]] on this line (the nth with a count)
                 if let Some((id, _)) = nrows.get(self.note_cur) {
@@ -736,7 +880,7 @@ impl App {
             (_, K::Ch('N')) if self.focus == Focus::Notes => self.deferred.push(Deferred::Search(-1)),
             (_, K::Ch('?')) => self.overlay = Overlay::Help { scroll: 0, tab: keys::tab_for(self.context()) },
             (_, K::Ctrl('t')) => self.overlay = Overlay::Find { q: String::new(), items: vec![], cur: 0, for_q: None },
-            (_, K::Ch('G')) => self.jump(usize::MAX, trows.len(), nrows.len()),
+            (_, K::Ch('G')) => self.jump(usize::MAX, trows.len(), nlen),
             (_, K::Tab) => self.toggle_focus(),
             (_, K::Ctrl('h')) if self.cfg.sidebar_open => self.focus = Focus::Tree,
             (_, K::Ctrl('l')) => self.focus = Focus::Notes,
@@ -750,16 +894,17 @@ impl App {
                 if let Some((p, c)) = self.jumps.pop() {
                     self.week = Some(p);
                     self.note_cur = c;
+                    self.on_title = false;
                     self.scroll_notes = true;
                     self.focus = Focus::Notes;
                 }
             }
             (_, K::Ctrl('j')) => self.step_week(d, n as isize),
             (_, K::Ctrl('k')) => self.step_week(d, -(n as isize)),
-            (_, K::Ctrl('d')) => self.mv(HALF_PAGE as isize * n as isize, trows.len(), nrows.len()),
-            (_, K::Ctrl('u')) => self.mv(-(HALF_PAGE as isize) * n as isize, trows.len(), nrows.len()),
-            (_, K::Ch('j') | K::Down) => self.mv(n as isize, trows.len(), nrows.len()),
-            (_, K::Ch('k') | K::Up) => self.mv(-(n as isize), trows.len(), nrows.len()),
+            (_, K::Ctrl('d')) => self.mv(HALF_PAGE as isize * n as isize, trows.len(), nlen),
+            (_, K::Ctrl('u')) => self.mv(-(HALF_PAGE as isize) * n as isize, trows.len(), nlen),
+            (_, K::Ch('j') | K::Down) => self.mv(n as isize, trows.len(), nlen),
+            (_, K::Ch('k') | K::Up) => self.mv(-(n as isize), trows.len(), nlen),
             (_, K::Ch('H')) if self.focus == Focus::Notes => {
                 if let Some((_, depth)) = nrows.get(self.note_cur) {
                     if let Some(p) = nrows[..self.note_cur].iter().rposition(|r| r.1 < *depth) {
@@ -782,6 +927,13 @@ impl App {
                 }
             }
             (_, K::Ch('o')) if self.focus == Focus::Tree => self.new_week(d, &trows),
+            (_, K::Ch('O')) if self.focus == Focus::Tree => self.prompt(Prompt::NewModule, String::new()),
+            (_, K::Ch('r')) if self.focus == Focus::Tree => {
+                if let Some((id, _)) = trows.get(self.tree_cur) {
+                    let name = d.kb.name(id);
+                    self.prompt(Prompt::Rename(id.clone()), name);
+                }
+            }
             (_, K::Ch('<')) if self.focus == Focus::Tree => self.cfg.sidebar_w = (self.cfg.sidebar_w - 20.0 * n as f32).max(SIDEBAR_MIN),
             (_, K::Ch('>')) if self.focus == Focus::Tree => self.cfg.sidebar_w = (self.cfg.sidebar_w + 20.0 * n as f32).min(SIDEBAR_MAX),
             (_, K::Ch('l') | K::Right | K::Enter) => match self.focus {
@@ -846,8 +998,8 @@ impl App {
     fn toggle_focus(&mut self) {
         self.focus = match self.focus {
             Focus::Tree => Focus::Notes,
-            Focus::Notes if self.cfg.pdf_open => Focus::Pdf,
-            Focus::Notes if self.cfg.chat_open => Focus::Chat,
+            Focus::Notes if self.cfg.pdf_open && self.no_uni.is_none() => Focus::Pdf,
+            Focus::Notes if self.cfg.chat_open && self.no_uni.is_none() => Focus::Chat,
             Focus::Chat if self.cfg.sidebar_open => Focus::Tree,
             Focus::Chat => Focus::Notes,
             Focus::Notes | Focus::Pdf if self.cfg.sidebar_open => Focus::Tree,
@@ -887,6 +1039,7 @@ impl App {
                 }
                 let rows = note_rows(&d.kb, &w, &self.folded);
                 self.note_cur = rows.iter().position(|r| r.0 == id).unwrap_or(0);
+                self.on_title = false;
                 self.scroll_notes = true;
                 self.focus = Focus::Notes;
                 self.msg = Some(format!("/{q}"));
@@ -1157,6 +1310,22 @@ impl App {
     }
 
     fn mv(&mut self, by: isize, tn: usize, nn: usize) {
+        // the title sits above the first bullet: k from the top reaches it
+        if self.focus == Focus::Notes && self.week.is_some() && self.cards.is_none() && !self.view_graph && self.review.is_none() {
+            if self.on_title {
+                if by > 0 && nn > 0 {
+                    self.on_title = false;
+                    self.note_cur = (by as usize - 1).min(nn - 1);
+                    self.scroll_notes = true;
+                }
+                return;
+            }
+            if by < 0 && (self.note_cur as isize + by) < 0 {
+                self.on_title = true;
+                self.scroll_notes = true;
+                return;
+            }
+        }
         let (cur, len, flag) = match self.focus {
             Focus::Tree => (&mut self.tree_cur, tn, &mut self.scroll_tree),
             Focus::Notes | Focus::Pdf | Focus::Chat => (&mut self.note_cur, nn, &mut self.scroll_notes),
@@ -1170,7 +1339,10 @@ impl App {
     fn jump(&mut self, to: usize, tn: usize, nn: usize) {
         match self.focus {
             Focus::Tree => self.tree_cur = to.min(tn.saturating_sub(1)),
-            Focus::Notes | Focus::Pdf | Focus::Chat => self.note_cur = to.min(nn.saturating_sub(1)),
+            Focus::Notes | Focus::Pdf | Focus::Chat => {
+                self.note_cur = to.min(nn.saturating_sub(1));
+                self.on_title = false;
+            }
         }
         self.scroll_tree = true;
         self.scroll_notes = true;
@@ -1219,7 +1391,7 @@ impl App {
         let all: Vec<(String, String)> = d
             .mods
             .iter()
-            .flat_map(|m| d.kb.children(Some(m)).iter().filter(|w| d.kb.name(w).starts_with("Week")).map(move |w| (m.clone(), w.clone())))
+            .flat_map(|m| d.kb.children(Some(m)).iter().filter(|w| d.kb.is_week(w)).map(move |w| (m.clone(), w.clone())))
             .collect();
         if all.is_empty() {
             return;
@@ -1282,6 +1454,52 @@ impl App {
                 K::Esc => self.overlay = Overlay::None,
                 _ => {}
             },
+            Overlay::Prompt { what, text, caret } => {
+                self.msg = None;
+                let mut cs: Vec<char> = text.chars().collect();
+                let c = (*caret).min(cs.len());
+                match k {
+                    K::Ch(ch) => {
+                        cs.insert(c, ch);
+                        *caret = c + 1;
+                    }
+                    K::Back if c > 0 => {
+                        cs.remove(c - 1);
+                        *caret = c - 1;
+                    }
+                    K::Left | K::Ctrl('b') => *caret = c.saturating_sub(1),
+                    K::Right | K::Ctrl('f') => *caret = (c + 1).min(cs.len()),
+                    K::Ctrl('a') | K::Up => *caret = 0,
+                    K::Ctrl('e') | K::Down => *caret = cs.len(),
+                    K::Ctrl('u') => {
+                        cs.drain(..c);
+                        *caret = 0;
+                    }
+                    K::Ctrl('w') => {
+                        let mut a = c;
+                        while a > 0 && cs[a - 1] == ' ' {
+                            a -= 1;
+                        }
+                        while a > 0 && cs[a - 1] != ' ' {
+                            a -= 1;
+                        }
+                        cs.drain(a..c);
+                        *caret = a;
+                    }
+                    K::Esc => {
+                        self.overlay = Overlay::None;
+                        return;
+                    }
+                    K::Enter => {
+                        let job = Deferred::Prompt(what.clone(), text.clone());
+                        self.overlay = Overlay::None;
+                        self.deferred.push(job);
+                        return;
+                    }
+                    _ => {}
+                }
+                *text = cs.into_iter().collect();
+            }
             Overlay::Cmd(s) => match k {
                 K::Ch(c) => s.push(c),
                 K::Back => {
@@ -1535,6 +1753,15 @@ impl App {
             rename_ids(&mut d.kb, m);
         }
         self.folded = self.folded.iter().map(|f| m.get(f).cloned().unwrap_or_else(|| f.clone())).collect();
+        self.open_mods = self.open_mods.iter().map(|f| m.get(f).cloned().unwrap_or_else(|| f.clone())).collect();
+        for x in &mut self.cfg.modules {
+            if let Some(r) = m.get(x) {
+                *x = r.clone();
+            }
+        }
+        if let Some(Ok(d)) = &mut self.data {
+            d.mods_ver = None;
+        }
         // claude-card links staged on new rems: move them to the real ids
         if self.links.keys().any(|k| m.contains_key(k)) {
             self.links = std::mem::take(&mut self.links).into_iter().map(|(k, v)| (m.get(&k).cloned().unwrap_or(k), v)).collect();
@@ -1571,7 +1798,8 @@ impl App {
         let (mut kept, mut skipped) = (0, 0);
         let mut made: HashSet<String> = HashSet::new();
         for op in st.ops {
-            let here = |id: &str, made: &HashSet<String>| made.contains(id) || d.kb.q.contains_key(id);
+            // "" = top level (a new module)
+            let here = |id: &str, made: &HashSet<String>| id.is_empty() || made.contains(id) || d.kb.q.contains_key(id);
             // a rem moved in RemNote since: its staged delete / move would leave it
             // listed under two parents (or under one with no doc)
             let under = |id: &str, p: &str| d.kb.q.get(id).and_then(|x| x.get("parent")).and_then(serde_json::Value::as_str) == Some(p);
@@ -1624,6 +1852,7 @@ impl App {
         self.open_mods.clear();
         self.tree_cur = 0;
         self.note_cur = 0;
+        self.on_title = false;
         self.folded.clear();
     }
 
@@ -1709,6 +1938,14 @@ impl App {
                 }
                 self.deferred.push(Deferred::Review(arg.map(str::to_owned)));
             }
+            (Some("module"), arg) => {
+                let name = cmd.split_once(char::is_whitespace).map(|x| x.1.trim().to_owned()).unwrap_or_default();
+                match arg {
+                    Some(_) => self.deferred.push(Deferred::Prompt(Prompt::NewModule, name)),
+                    None => self.prompt(Prompt::NewModule, String::new()),
+                }
+            }
+            (Some("pdf" | "pdfs"), _) if self.no_uni_says() => {}
             (Some("pdf" | "pdfs"), _) => {
                 self.cfg.chat_open = false;
                 self.cfg.pdf_open = true;
@@ -1756,6 +1993,10 @@ impl eframe::App for App {
             if let Ok(d) = self.rx.try_recv() {
                 self.data = Some(d);
                 self.restore_staged();
+                // modules made here that are gone (deleted in RemNote, or a create dropped)
+                if let Some(Ok(d)) = &self.data {
+                    self.cfg.modules.retain(|m| d.kb.q.contains_key(m));
+                }
                 self.preselect();
             }
         }
@@ -1818,6 +2059,15 @@ impl eframe::App for App {
                 Deferred::Commit => self.start_commit(),
                 Deferred::Stage(path) => self.stage_file(&path),
                 Deferred::Search(dir) => self.search_notes(dir),
+                Deferred::Prompt(what, text) => {
+                    if let Some(Ok(mut d)) = self.data.take() {
+                        if let Err(e) = self.prompt_done(&mut d, &what, &text) {
+                            self.msg = Some(e);
+                            self.prompt(what, text);
+                        }
+                        self.data = Some(Ok(d));
+                    }
+                }
                 Deferred::Review(arg) => {
                     if let Some(Ok(d)) = self.data.take() {
                         let scope = match arg.as_deref() {
@@ -1874,6 +2124,13 @@ impl eframe::App for App {
         }
         // clicks, focus changes and a finished commit move the notes cursor too
         if let Some(Ok(mut d)) = self.data.take() {
+            // staged module creates / weeks (and their undo) change the module list
+            let v = (self.changes.version, self.changes.ops.len(), self.cfg.modules.len());
+            if d.mods_ver != Some(v) {
+                d.mods = d.kb.modules(&self.cfg.modules);
+                d.mods_ver = Some(v);
+            }
+            self.refresh_uni(&d);
             self.sync_cursor(&mut d);
             self.data = Some(Ok(d));
         }
@@ -2029,6 +2286,30 @@ impl App {
             let r = ui.max_rect();
             let p = ui.painter();
             let f = FontId::monospace(12.5);
+            if let Overlay::Prompt { what, text, caret } = &self.overlay {
+                // label pill, the name with a block caret, and what went wrong last enter
+                let lab = format!(" {} ", what.label());
+                let pill = p.text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, &lab, f.clone(), BG);
+                p.rect_filled(pill.expand2(Vec2::new(2.0, 3.0)), 0.0, RED_BRIGHT);
+                p.text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, &lab, f.clone(), BG);
+                let x0 = pill.right() + 12.0;
+                let before: String = text.chars().take(*caret).collect();
+                let at: String = text.chars().nth(*caret).map(String::from).unwrap_or_default();
+                let wb = ctx.fonts(|fo| fo.layout_no_wrap(before.clone(), f.clone(), FG).size().x);
+                let wc = ctx.fonts(|fo| fo.layout_no_wrap(if at.is_empty() { " ".into() } else { at.clone() }, f.clone(), FG).size().x);
+                p.rect_filled(Rect::from_min_size(Pos2::new(x0 + wb, r.top() + 4.0), Vec2::new(wc.max(7.5), r.height() - 8.0)), 0.0, RED_CURSOR);
+                p.text(Pos2::new(x0, r.center().y), Align2::LEFT_CENTER, text, f.clone(), FG_BRIGHT);
+                if !at.is_empty() {
+                    p.text(Pos2::new(x0 + wb, r.center().y), Align2::LEFT_CENTER, &at, f.clone(), BG);
+                }
+                let hint = match &self.msg {
+                    Some(m) => m.clone(),
+                    None => "enter ok · esc cancel".into(),
+                };
+                let col = if self.msg.is_some() { RED_BRIGHT } else { COMMENT };
+                p.text(Pos2::new(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, hint, f.clone(), col);
+                return;
+            }
             if let Overlay::Cmd(s) = &self.overlay {
                 let shown = if s.starts_with('/') { s.clone() } else { format!(":{s}") };
                 let t = p.text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, shown, f.clone(), FG_BRIGHT);
@@ -2098,7 +2379,7 @@ impl App {
         let mut week_of: std::collections::HashMap<String, String> = Default::default();
         for m in &d.mods {
             for w in d.kb.children(Some(m)) {
-                if d.kb.name(w).starts_with("Week") {
+                if d.kb.is_week(w) {
                     for r in edit::subtree(&d.kb, w) {
                         week_of.insert(r, w.clone());
                     }
@@ -2351,7 +2632,7 @@ impl App {
             .resizable(false)
             .exact_width(w)
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 8 }))
-            .show_animated(ctx, self.cfg.chat_open, |ui| {
+            .show_animated(ctx, self.cfg.chat_open && self.no_uni.is_none(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("\u{f075} claude").color(if focused { RED_BRIGHT } else { FG_DIM }).family(bold()).size(13.5));
                     let m = chat.module.clone().unwrap_or_else(|| "asks about the open module".into());
@@ -2462,7 +2743,7 @@ impl App {
             .resizable(false)
             .exact_width(self.cfg.pdf_w)
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 8 }))
-            .show_animated(ctx, self.cfg.pdf_open, |ui| {
+            .show_animated(ctx, self.cfg.pdf_open && self.no_uni.is_none(), |ui| {
                 // file switcher: [ / ] in the panel
                 let n = self.pdfs.files.len();
                 ui.horizontal(|ui| {
@@ -2542,12 +2823,37 @@ impl App {
                         ui.vertical(|ui| {
                             ui.set_width(width);
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(RichText::new(d.kb.name(&w)).size(24.0).color(FG_BRIGHT).family(bold()));
-                            ui.add_space(14.0);
+                            // the page title: a banner, editable like a bullet (k from the top)
+                            let on_title = self.on_title && focused;
+                            let kicker = d.kb.module_of(&w).filter(|m| d.mods.contains(m)).map(|m| d.kb.name(&m)).unwrap_or_default();
+                            let fill = if on_title { SELECTION } else { BG_ALT };
+                            let banner = egui::Frame::new().fill(fill).inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 14 }).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(if kicker.is_empty() { "page".to_owned() } else { kicker.to_lowercase() }).size(12.5).color(FG_DIM));
+                                ui.add_space(4.0);
+                                match editing.as_mut().filter(|e| e.id == w) {
+                                    Some(e) => editor::edit_ui_font(ui, e, &d.kb, FontId::new(TITLE_TEXT, bold())),
+                                    None => {
+                                        let st = render::Style { size: TITLE_TEXT, color: FG_BRIGHT, bold: true, bullet: None };
+                                        render::line_base(ui, &d.kb, &mut self.math, &d.kb.line_of(&w), &st);
+                                    }
+                                }
+                            });
+                            let br = banner.response.rect;
+                            ui.painter().rect_filled(Rect::from_min_max(Pos2::new(br.left(), br.bottom() - 2.0), br.right_bottom()), 0.0, if on_title { RED } else { GREY1 });
+                            let click = ui.interact(br, egui::Id::new("title-banner"), Sense::click());
+                            if click.clicked() {
+                                self.on_title = true;
+                                self.focus = Focus::Notes;
+                            }
+                            if on_title && self.scroll_notes {
+                                click.scroll_to_me(None);
+                            }
+                            ui.add_space(18.0);
                             let mut rects: Vec<Rect> = Vec::with_capacity(rows.len());
                             let mut bases: Vec<Option<f32>> = Vec::with_capacity(rows.len());
                             for (i, (id, depth)) in rows.iter().enumerate() {
-                                let sel = i == self.note_cur;
+                                let sel = i == self.note_cur && !self.on_title;
                                 let kids = !d.kb.children(Some(id)).is_empty();
                                 let folded = self.folded.contains(id);
                                 let heading = d.kb.heading(id);
@@ -2602,6 +2908,7 @@ impl App {
                                 }
                                 if resp.clicked() {
                                     self.note_cur = i;
+                                    self.on_title = false;
                                     self.focus = Focus::Notes;
                                 }
                                 if resp.double_clicked() && kids {
@@ -2612,7 +2919,7 @@ impl App {
                             }
                             indent_guides(ui, &rows, &rects, self.note_cur);
                             if self.cfg.relnum {
-                                gutter_numbers(ui, &rects, &bases, self.note_cur, focused);
+                                gutter_numbers(ui, &rects, &bases, (!self.on_title).then_some(self.note_cur), focused);
                             }
                             ui.add_space(ui.ctx().screen_rect().height() * 0.4);
                         });
@@ -2650,6 +2957,7 @@ impl App {
         self.week = Some(page.clone());
         let rows = note_rows(&d.kb, &page, &self.folded);
         self.note_cur = rows.iter().position(|r| r.0 == id).unwrap_or(0);
+        self.on_title = false;
         self.scroll_notes = true;
         self.focus = Focus::Notes;
         if let Some(m) = d.kb.module_of(&page).or_else(|| d.mods.iter().find(|m| **m == page).cloned()) {
@@ -2671,7 +2979,7 @@ impl App {
             Focus::Notes => "notes",
         };
         let mode = match self.context() {
-            "insert" | "chat" => "INSERT",
+            "insert" | "title-insert" | "chat" => "INSERT",
             "visual" | "chat-visual" | "files-visual" => "VISUAL",
             "vbullets" | "files-vline" => "V-LINE",
             _ => "NORMAL",
@@ -2687,8 +2995,11 @@ impl App {
                 Some(_) => "chat-normal",
             }
         } else if let Some(e) = &self.editing {
+            let title = self.week.as_deref() == Some(e.id.as_str());
             match e.mode {
+                editor::LineMode::Insert if title => "title-insert",
                 editor::LineMode::Insert => "insert",
+                editor::LineMode::Normal if title => "title",
                 editor::LineMode::Normal => "notes",
                 editor::LineMode::Visual(_) => "visual",
             }
@@ -3086,7 +3397,8 @@ fn indent_guides(ui: &egui::Ui, rows: &[(String, usize)], rects: &[Rect], cur: u
 
 /// vim-style relative numbers left of each bullet: distance from the cursor
 /// (what a count like 5j needs), the cursor row's own number in red.
-fn gutter_numbers(ui: &egui::Ui, rects: &[Rect], bases: &[Option<f32>], cur: usize, focused: bool) {
+/// `cur` None = the cursor is on the title: numbers count down from it.
+fn gutter_numbers(ui: &egui::Ui, rects: &[Rect], bases: &[Option<f32>], cur: Option<usize>, focused: bool) {
     let f = FontId::monospace(11.5);
     let line_h = ui.fonts(|g| g.row_height(&FontId::proportional(NOTE_TEXT)));
     let p = ui.painter();
@@ -3095,7 +3407,11 @@ fn gutter_numbers(ui: &egui::Ui, rects: &[Rect], bases: &[Option<f32>], cur: usi
         if !clip.intersects(*r) {
             continue;
         }
-        let (t, col) = if i == cur { ((i + 1).to_string(), if focused { RED_BRIGHT } else { FG_DIM }) } else { (i.abs_diff(cur).to_string(), GREY1) };
+        let (t, col) = match cur {
+            Some(c) if i == c => ((i + 1).to_string(), if focused { RED_BRIGHT } else { FG_DIM }),
+            Some(c) => (i.abs_diff(c).to_string(), GREY1),
+            None => ((i + 1).to_string(), GREY1),
+        };
         let g = ui.fonts(|fo| fo.layout_no_wrap(t, f.clone(), col));
         let asc = g.rows.first().and_then(|r| r.glyphs.first()).map_or(g.size().y * 0.8, |gl| gl.pos.y);
         // on the bullet's baseline, so tall maths rows don't leave the number floating above the text
@@ -3435,14 +3751,37 @@ fn commit_test(keep: bool) -> i32 {
     if let Some(id) = out.idmap.get("tmp-2") {
         println!("  tmp-2 (deleted) get -> {:?}", b.call("get", json!({"rem": id})).err());
     }
-    // order under root
+    // a new module: top-level create (parent ""), a week under it, renamed
+    let doc = |t: &str| LineJson { doc: true, ..lj(t) };
+    let mops = vec![
+        Op::Create { id: "tmp-m".into(), parent: String::new(), pos: 0, line: doc(&format!("m3m0 module test {stamp}")) },
+        Op::Create { id: "tmp-w".into(), parent: "tmp-m".into(), pos: 0, line: doc("Week 1") },
+        Op::Update { id: "tmp-w".into(), before: doc("Week 1"), after: lj("Week 1 - renamed") },
+    ];
+    let mout = commit::run(&b, &mops, &Default::default(), &HashSet::new());
+    println!("module: done {}/{}  err {:?}", mout.done, mops.len(), mout.err);
+    for t in ["tmp-m", "tmp-w"] {
+        if let Some(id) = mout.idmap.get(t) {
+            match b.call("get", json!({"rem": id})) {
+                Ok(g) => println!("  {t} {id}: parent={} text={}", g["parent"], g["text"]),
+                Err(e) => println!("  {t}: {e}"),
+            }
+        }
+    }
+    let module = mout.idmap.get("tmp-m").cloned();
     if keep {
         println!("kept scratch tree {root}");
+        if let Some(m) = &module {
+            println!("kept scratch module {m} (bridge-test --cleanup {m})");
+        }
     } else {
         let _ = b.call("delete", json!({"rem": root}));
-        println!("deleted scratch tree");
+        if let Some(m) = &module {
+            let _ = b.call("delete", json!({"rem": m}));
+        }
+        println!("deleted scratch tree and module");
     }
-    (out.err.is_some()) as i32
+    (out.err.is_some() || mout.err.is_some()) as i32
 }
 
 /// ctrl-t candidates: modules and weeks first, then any rem, by name.
@@ -3470,7 +3809,7 @@ fn find_items(d: &Loaded, q: &str, here: Option<&str>) -> Vec<(String, String)> 
         }
         for w in d.kb.children(Some(m)) {
             let wn = d.kb.name(w);
-            if !wn.starts_with("Week") {
+            if !kb::is_week_name(&wn) {
                 continue;
             }
             let full = format!("{mn} / {wn}");
@@ -3585,5 +3924,44 @@ fn short_db(name: &str) -> String {
     match name.split_once('-') {
         Some((a, id)) if id.len() > 12 && id.chars().all(|c| c.is_ascii_hexdigit()) => format!("{a}-{}", &id[..8]),
         _ => name.to_owned(),
+    }
+}
+
+/// What's wrong with `text` as the name of a week under `module` (None = fine).
+/// Weeks are found by name everywhere (tree, files pane, graph, `o`), so a
+/// week must start with "Week <number>" and the number must be free.
+fn week_name_problem(kb: &Kb, module: &str, text: &str, except: Option<&str>) -> Option<String> {
+    let Some(n) = pdf::week_number(text) else {
+        return Some("a week's name starts with Week and its number: Week 3 - title".into());
+    };
+    let taken = kb.children(Some(module)).iter().any(|k| Some(k.as_str()) != except && pdf::week_number(&kb.name(k)) == Some(n));
+    taken.then(|| format!("{} already has a Week {n}", kb.name(module)))
+}
+
+/// What's wrong with `text` as a module name (None = fine): empty, or another
+/// module's name (the uni-git folder is found by name, case ignored).
+fn module_name_problem(d: &Loaded, text: &str, except: Option<&str>) -> Option<String> {
+    if text.is_empty() {
+        return Some("type a name".into());
+    }
+    if kb::is_week_name(text) {
+        return Some("a module can't start with Week".into());
+    }
+    let taken = d.mods.iter().any(|m| Some(m.as_str()) != except && d.kb.name(m).eq_ignore_ascii_case(text));
+    taken.then(|| format!("there's already a module called {text}"))
+}
+
+/// What's wrong with renaming `id` (a week, a module, or any page) to `text`.
+fn rename_problem(d: &Loaded, id: &str, text: &str) -> Option<String> {
+    if text.is_empty() {
+        return Some("a name can't be empty".into());
+    }
+    if d.mods.iter().any(|m| m == id) {
+        return module_name_problem(d, text, Some(id));
+    }
+    let parent = d.kb.q.get(id).and_then(|x| x.get("parent")).and_then(|p| p.as_str());
+    match parent {
+        Some(m) if d.kb.is_week(id) && d.mods.iter().any(|x| x == m) => week_name_problem(&d.kb, m, text, Some(id)),
+        _ => None,
     }
 }

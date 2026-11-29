@@ -30,11 +30,12 @@ m3m0 → plugin: `{"id": N, "op": "...", ...}`; reply
 | `alias` | `rem`, `text` | `rem.getOrCreateAliasWithText(text)`; `{id}` if the SDK gives one, else `{}` and m3m0 reads the id from the rem's `al` in the DB (for `[[name\|alias]]` refs, sent as `aliasId`) |
 | `review` | `card`, `score` | `card.updateCardRepetitionStatus(score)`; `{next, history}` |
 
-set-fields (all optional): `parent` (+`position`) → `setParent`; `text` →
+set-fields (all optional): `parent` (+`position`) → `setParent` (left out
+for a top-level create, a new module: `createRem` already puts it there); `text` →
 `setText`; `back` (null clears) → `setBackText`; `remType` (1 concept, 2
 descriptor) → `setType`; `heading` ("H1".."H3") → `setFontSize`; `practice`
 ("forward"/"backward"/"both"/"none") → `setPracticeDirection`; `cardItem` →
-`setIsCardItem`; `document` → `setIsDocument` (new weeks, tree `o`);
+`setIsCardItem`; `document` → `setIsDocument` (new weeks and modules, tree `o` / `O`);
 `listItem` → `setIsListItem` (numbered items of an ordered `>>>` card; RemNote
 tags them with the List Item power-up, `tp` `fOrVD4qTUWGt8uKzW`; through
 the SDK they get `apu.i.v = true` only).

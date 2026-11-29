@@ -20,11 +20,13 @@ pub struct Config {
     pub scroll: f32,
     /// relative bullet numbers in the notes gutter (vim's relativenumber)
     pub relnum: bool,
+    /// modules made in m3m0 (rem ids), listed in the tree while they have no weeks
+    pub modules: Vec<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { zoom: None, sidebar_w: 240.0, sidebar_open: true, pdf_open: false, pdf_w: 640.0, chat_open: false, chat_w: 560.0, db: None, scroll: 1.0, relnum: true }
+        Config { zoom: None, sidebar_w: 240.0, sidebar_open: true, pdf_open: false, pdf_w: 640.0, chat_open: false, chat_w: 560.0, db: None, scroll: 1.0, relnum: true, modules: vec![] }
     }
 }
 

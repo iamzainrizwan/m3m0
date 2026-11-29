@@ -259,6 +259,15 @@ impl App {
         }
         let near = e.id.clone();
         let line = rich::text_to_line(&e.buf, &|n| d.kb.resolve(n, Some(&near)), &e.side, &mut cloze_id);
+        // the page title: weeks and modules are found by name, so check it first
+        if self.week.as_deref() == Some(e.id.as_str()) {
+            let name = rich::plain(&line.front, &|r| d.kb.name(r));
+            let bad = if line.kind != e.orig.kind || !line.back.is_empty() { Some("a title can't be a card".to_owned()) } else { rename_problem(d, &e.id, name.trim()) };
+            if let Some(p) = bad {
+                self.msg = Some(format!("title not changed: {p}"));
+                return Some(e.id);
+            }
+        }
         let (mut before, mut after) = (LineJson::of(&e.orig), LineJson::of(&line));
         if let Some(l) = e.list {
             before.list = Some(d.kb.is_list_item(&e.id));
@@ -826,6 +835,11 @@ impl App {
     }
 
     pub(super) fn cursor_to(&mut self, d: &Loaded, id: &str) {
+        if self.week.as_deref() == Some(id) {
+            self.on_title = true;
+            self.scroll_notes = true;
+            return;
+        }
         if let Some(page) = &self.week {
             // unfold ancestors so the rem is visible
             let mut cur = id.to_owned();
@@ -839,6 +853,7 @@ impl App {
             let rows = note_rows(&d.kb, page, &self.folded);
             if let Some(i) = rows.iter().position(|r| r.0 == id) {
                 self.note_cur = i;
+                self.on_title = false;
                 self.scroll_notes = true;
             }
         }
@@ -934,6 +949,10 @@ impl App {
             return false;
         }
         let cur = rows.get(self.note_cur).map(|r| r.0.clone());
+        if self.on_title && matches!((prefix, k), ("", K::Ch('>' | '<' | 'J' | 'V' | 'p' | 'P' | 'd' | 'y')) | ("", K::Alt(_))) {
+            self.msg = Some("that's for bullets: j to go down to them".into());
+            return true;
+        }
         if self.visual.is_some() {
             return self.visual_key(d, prefix, k, n, rows);
         }
@@ -1144,6 +1163,16 @@ impl App {
             }
         }
         // `1. ` at the start of a >>> card's item: the card becomes ordered
+        // the page title is one line that never moves: enter ends the typing
+        // (like esc), tab and backspace on an empty title do nothing
+        if self.editing.as_ref().is_some_and(|e| self.week.as_deref() == Some(e.id.as_str())) {
+            match k {
+                K::Enter => return self.handle_insert(d, K::Esc),
+                K::Tab | K::ShiftTab => return,
+                K::Back if self.editing.as_ref().is_some_and(|e| e.buf.is_empty()) => return,
+                _ => {}
+            }
+        }
         if let (K::Ch(' '), Some(e)) = (k, &self.editing) {
             if e.sel == (2, 2) && e.buf.starts_with("1.") {
                 let id = e.id.clone();
@@ -1309,14 +1338,19 @@ pub fn vim_box(ui: &mut egui::Ui, id: egui::Id, e: &mut Editing, font: FontId, r
 
 /// The text box for the bullet being edited, plus the [[ autocomplete popup.
 pub fn edit_ui(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb) {
+    edit_ui_font(ui, e, kb, FontId::monospace(NOTE_TEXT))
+}
+
+/// `edit_ui` in another font (the page title banner).
+pub fn edit_ui_font(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb, font: FontId) {
     let id = egui::Id::new(EDIT_ID);
     if e.mode != LineMode::Insert {
-        vim_box(ui, id, e, FontId::monospace(NOTE_TEXT), 1, false);
+        vim_box(ui, id, e, font, 1, false);
         return;
     }
     let out = egui::TextEdit::multiline(&mut e.buf)
         .id(id)
-        .font(FontId::monospace(NOTE_TEXT))
+        .font(font)
         .text_color(FG_BRIGHT)
         .desired_rows(1)
         .desired_width(f32::INFINITY)

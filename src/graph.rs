@@ -109,7 +109,7 @@ impl Graph {
         };
         for (mi, m) in mods.iter().enumerate() {
             for w in kb.children(Some(m)) {
-                if kb.name(w).starts_with("Week") {
+                if kb.is_week(w) {
                     add(w, NodeKind::Page, mi, None, &mut nodes, &mut index);
                 }
             }

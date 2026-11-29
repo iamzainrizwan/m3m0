@@ -182,8 +182,11 @@ pub fn run(bridge: &Bridge, ops: &[Op], children: &HashMap<String, Vec<String>>,
                 }
                 Op::Create { id, parent, pos, line } => {
                     let mut f = fields(line, &idmap);
-                    f["parent"] = json!(real(&idmap, parent));
-                    f["position"] = json!(pos);
+                    // "" = top level: createRem already makes one there
+                    if !parent.is_empty() {
+                        f["parent"] = json!(real(&idmap, parent));
+                        f["position"] = json!(pos);
+                    }
                     if items.contains(id) {
                         f["cardItem"] = json!(true);
                     }
@@ -277,6 +280,7 @@ pub fn describe(op: &Op, name: &dyn Fn(&str) -> String) -> (char, String) {
         crate::rich::line_to_text(&line, name, &mut side)
     };
     match op {
+        Op::Create { parent, line, .. } if parent.is_empty() => ('+', format!("{}   (top level)", txt(line))),
         Op::Create { parent, line, .. } => ('+', format!("{}   (under {})", txt(line), name(parent))),
         Op::Update { before, after, .. } => ('~', format!("{}  →  {}", txt(before), txt(after))),
         Op::Delete { id, docs, .. } => {

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+/// `parent` "" = top level (a new module).
 pub enum Op {
     Create { id: String, parent: String, pos: usize, line: LineJson },
     Update { id: String, before: LineJson, after: LineJson },
@@ -244,6 +245,11 @@ pub fn inverse(op: &Op) -> Op {
     }
 }
 
+/// The child-list key for `parent` ("" = top level).
+pub fn pkey(parent: &str) -> Option<String> {
+    (!parent.is_empty()).then(|| parent.to_owned())
+}
+
 fn apply(kb: &mut Kb, op: &Op) {
     match op {
         Op::Create { id, parent, pos, line } if line.kind == "__restore__" => {
@@ -255,7 +261,7 @@ fn apply(kb: &mut Kb, op: &Op) {
             for (k, d) in &docs {
                 let p = d.get("parent").and_then(Value::as_str).map(str::to_owned);
                 if k == id {
-                    let sibs = kb.kids.entry(Some(parent.clone())).or_default();
+                    let sibs = kb.kids.entry(pkey(parent)).or_default();
                     sibs.insert((*pos).min(sibs.len()), k.clone());
                 } else {
                     kb.kids.entry(p).or_default().push(k.clone());
@@ -263,12 +269,12 @@ fn apply(kb: &mut Kb, op: &Op) {
             }
         }
         Op::Create { id, parent, pos, line } => {
-            kb.q.insert(id.clone(), json!({ "_id": id, "parent": parent }));
+            kb.q.insert(id.clone(), json!({ "_id": id, "parent": pkey(parent) }));
             set_line(kb, id, &line.line());
             if let Some(l) = line.list {
                 set_list(kb, id, l);
             }
-            let sibs = kb.kids.entry(Some(parent.clone())).or_default();
+            let sibs = kb.kids.entry(pkey(parent)).or_default();
             sibs.insert((*pos).min(sibs.len()), id.clone());
         }
         Op::Update { id, after, .. } => {
@@ -278,7 +284,7 @@ fn apply(kb: &mut Kb, op: &Op) {
             }
         }
         Op::Delete { id, parent, .. } => {
-            if let Some(s) = kb.kids.get_mut(&Some(parent.clone())) {
+            if let Some(s) = kb.kids.get_mut(&pkey(parent)) {
                 s.retain(|k| k != id);
             }
             for k in subtree(kb, id) {

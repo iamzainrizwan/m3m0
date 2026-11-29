@@ -37,7 +37,10 @@ pub const HELP: &[Group] = &[
             ("l / enter", "open module or week (week moves focus to notes)"),
             ("h", "collapse module / go to its module"),
             ("(red number)", "cards due in that week (recounted every 30 s)"),
-            ("o", "new week: stages the next Week N - title (from module.json, reading weeks skipped; :w to commit)"),
+            ("o", "new week: prompts with the next Week N - title (from module.json, reading weeks skipped), edit it, enter stages it (:w to commit)"),
+            ("O", "new module: prompts for its name, stages it at the top level (:w to commit)"),
+            ("r", "rename the week or module (a week keeps Week N, its number free)"),
+            ("(prompt)", "type · left/right · ctrl-a/e start/end · ctrl-w/u delete word/to start · enter ok · esc cancel"),
             ("< / >", "narrow / widen sidebar (5> works)"),
         ],
     },
@@ -46,6 +49,7 @@ pub const HELP: &[Group] = &[
         keys: &[
             ("(cursor)", "the cursor bullet shows its source with a block cursor; the rest stay rendered"),
             ("j / k", "down / up a bullet, same column (counts: 5j)"),
+            ("k (top)", "onto the page title banner: edit it like a bullet (cw, A, S...), j back down"),
             ("gg / G", "first / last bullet"),
             ("ctrl-d / ctrl-u", "half page down / up"),
             ("h l w b e ...", "move inside the bullet (see notes: in the bullet)"),
@@ -62,8 +66,8 @@ pub const HELP: &[Group] = &[
     Group {
         title: "notes: edit",
         keys: &[
-            ("i / a / I / A", "type at / after the cursor, at the start / end (empty page: first bullet)"),
-            ("o / O", "new bullet below / above (below = first child if open, or under >>> / >>A) / a heading)"),
+            ("i / a / I / A", "type at / after the cursor, at the start / end"),
+            ("o / O", "new bullet below / above (below = first child if open, or under >>> / >>A) / a heading; on the title: first bullet)"),
             ("dd", "delete bullet and everything under it"),
             ("J", "join the next bullet onto this one (its children come too)"),
             ("yy / p / P", "yank bullet (and children) · paste below / above (dd cuts); after a charwise yank p pastes text"),
@@ -230,6 +234,7 @@ pub const HELP: &[Group] = &[
             (":zoom 130", "set zoom (also ctrl +/-)"),
             (":rnu", "relative bullet numbers in the gutter on / off (saved)"),
             (":scroll 1.5", "wheel / touchpad scroll speed (saved; 1 = follows your fingers)"),
+            (":module NAME", "stage a new module (no name: prompt, like O in the tree)"),
             (":find", "same as ctrl-t"),
             (":pdf", "open the files pane and list this week's files"),
             (":remnote", "start RemNote (the sync engine) if it isn't running"),
@@ -269,13 +274,15 @@ pub fn which(prefix: &str, ctx: &str) -> Vec<(&'static str, &'static str)> {
 /// One-line hint for the focused pane (status bar).
 pub fn hint(ctx: &str) -> &'static str {
     match ctx {
-        "tree" => "j/k move · l open · h collapse · </> width · tab notes · ctrl-t find",
+        "tree" => "j/k move · l open · o new week · O new module · r rename · tab notes · ctrl-t find",
         "notes" => "i/a type · w b e 0 $ · x dw ci( · o new · dd del · >> indent · v/V select · H/L parent/child · gd ref",
         "chat-normal" => "i/a type · w b e 0 $ · x dw ci( · enter send · j/k scroll · dd clear · esc notes",
         "chat-visual" => "move to extend · y yank · d delete · c change · esc back",
         "visual" => "move to extend · y yank · d delete · c change · esc back",
         "vbullets" => "j/k extend · d delete · y yank · > < indent · esc done",
         "insert" => "esc normal · enter new bullet · tab indent · [[ ref · / commands · ctrl-b bold",
+        "title-insert" => "esc / enter done · [[ ref · ctrl-b bold · a week keeps Week N",
+        "title" => "cw A S edit the title · j down to the bullets · o first bullet · u undo",
         "pdf" => "hjkl w b e move · v/V select · yy yank · f follow link · bksp back · o pick file · ]/[ file · a answers",
         "files-visual" | "files-vline" => "move to extend · y yank (register + clipboard) · v/V switch · esc back",
         "graph" => "hjkl move · tab walk links · / find · enter open · L local · f module · = fit · esc back",
@@ -290,7 +297,8 @@ pub fn hint(ctx: &str) -> &'static str {
 pub fn tab_for(ctx: &str) -> usize {
     let want = match ctx {
         "tree" => "tree",
-        "insert" => "insert",
+        "insert" | "title-insert" => "insert",
+        "title" => "notes: move",
         "visual" => "notes: in",
         "chat-normal" | "chat-visual" => "chat",
         "vbullets" => "notes: edit",
