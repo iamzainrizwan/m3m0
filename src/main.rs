@@ -3032,7 +3032,7 @@ impl App {
                 // V over bullets: the selected row range
                 let vis = self.visual.as_ref().and_then(|a| rows.iter().position(|r| &r.0 == a)).map(|a| (a.min(self.note_cur), a.max(self.note_cur)));
                 let mut editing = self.editing.take();
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                let so = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     let width = (ui.available_width() - 12.0).min(MEASURE);
                     let pad = ((ui.available_width() - width) / 2.0).max(0.0);
                     ui.horizontal_top(|ui| {
@@ -3145,6 +3145,13 @@ impl App {
                         });
                     });
                 });
+                // how far down the page: a 1px red line along the pane's top edge
+                let (view, full) = (so.inner_rect.height(), so.content_size.y);
+                if full > view + 1.0 {
+                    let k = (so.state.offset.y / (full - view)).clamp(0.0, 1.0);
+                    let r = ui.clip_rect();
+                    ui.painter().rect_filled(Rect::from_min_size(r.left_top(), Vec2::new(r.width() * k, 1.0)), 0.0, RED);
+                }
                 self.scroll_notes = false;
                 self.scroll_align = None;
                 self.editing = editing;
