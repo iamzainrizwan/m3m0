@@ -233,7 +233,7 @@ pub const HELP: &[Group] = &[
             (":q!", "quit and drop staged changes"),
             (":w  :w!  :log  :e!", "see commit"),
             (":db", "pick which RemNote database to read"),
-            (":reload / :e", "re-read RemNote (refuses with staged changes)"),
+            (":reload / :e", "re-read RemNote (refuses with staged changes); also happens by itself a few seconds after RemNote's db changes, once nothing is staged"),
             (":zoom 130", "set zoom (also ctrl +/-)"),
             (":rnu", "relative bullet numbers in the gutter on / off (saved)"),
             (":scroll 1.5", "wheel / touchpad scroll speed (saved; 1 = follows your fingers)"),

@@ -272,6 +272,12 @@ struct App {
     restore_place: bool,
     /// zz / zt / zb: where the next notes scroll puts the cursor bullet
     scroll_align: Option<egui::Align>,
+    /// RemNote's db as last seen (mtime of the db and its -wal), when it was
+    /// checked, whether it changed since the snapshot, and a fresh load in flight
+    db_seen: Option<std::time::SystemTime>,
+    db_checked: f64,
+    db_stale: bool,
+    refresh: Option<mpsc::Receiver<Result<Loaded, String>>>,
 }
 
 fn load(db: Option<PathBuf>) -> Result<Loaded, String> {
@@ -417,6 +423,10 @@ impl App {
             on_title: false,
             restore_place: false,
             scroll_align: None,
+            db_seen: None,
+            db_checked: 0.0,
+            db_stale: false,
+            refresh: None,
             inhibit: inhibit::Inhibit::default(),
         }
     }
@@ -565,6 +575,76 @@ impl App {
             self.restore_place = true;
         }
         self.focus = Focus::Notes;
+    }
+
+    /// RemNote changed its db (a phone edit synced, our own commit landed):
+    /// re-snapshot in the background and swap it in, keeping the page and the
+    /// cursor. Only while nothing is staged or being typed; otherwise it waits.
+    fn watch_db(&mut self, ctx: &egui::Context) {
+        // previews only watch a db they were pointed at (a scratch copy)
+        if std::env::var("M3M0_SHOTS").is_ok() && std::env::var("M3M0_DB").is_err() {
+            return;
+        }
+        let Some(Ok(d)) = &self.data else { return };
+        let now = ctx.input(|i| i.time);
+        if now - self.db_checked >= 3.0 {
+            self.db_checked = now;
+            let wal = PathBuf::from(format!("{}-wal", d.db.display()));
+            let m = [&d.db, &wal].iter().filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).max();
+            if self.db_seen.is_some() && m != self.db_seen {
+                self.db_stale = true;
+            }
+            self.db_seen = m;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(3));
+        let quiet = self.changes.ops.is_empty()
+            && !self.editing.as_ref().is_some_and(|e| e.unsaved() || e.mode == editor::LineMode::Insert)
+            && self.committing.is_none()
+            && self.review.is_none()
+            && self.grading.is_empty()
+            && self.visual.is_none()
+            && self.cards.is_none()
+            && matches!(self.overlay, Overlay::None);
+        if self.db_stale && quiet && self.refresh.is_none() {
+            self.db_stale = false;
+            let (tx, rx) = mpsc::channel();
+            let (db, c) = (d.db.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(load(Some(db)));
+                c.request_repaint();
+            });
+            self.refresh = Some(rx);
+        }
+        let Some(rx) = &self.refresh else { return };
+        let Ok(new) = rx.try_recv() else { return };
+        self.refresh = None;
+        let Ok(mut new) = new else { return };
+        if !quiet {
+            self.db_stale = true; // something got staged meanwhile: try again later
+            return;
+        }
+        let Some(Ok(old)) = self.data.take() else { return };
+        if new.kb.q == old.kb.q && new.kb.card_docs == old.kb.card_docs {
+            self.data = Some(Ok(old));
+            return;
+        }
+        // keep the page and the cursor bullet (by id)
+        let cur = self.week.as_ref().and_then(|w| note_rows(&old.kb, w, &self.folded).get(self.note_cur).map(|r| r.0.clone()));
+        new.log = old.log;
+        new.mods_ver = None;
+        self.editing = None;
+        self.graded.clear();
+        self.due.0 = f64::NEG_INFINITY;
+        if self.week.as_ref().is_some_and(|w| !new.kb.q.contains_key(w)) {
+            self.week = None;
+            self.on_title = false;
+        }
+        if let (Some(w), Some(c)) = (&self.week, cur) {
+            if let Some(i) = note_rows(&new.kb, w, &self.folded).iter().position(|r| r.0 == c) {
+                self.note_cur = i;
+            }
+        }
+        self.data = Some(Ok(new));
     }
 
     /// Where the notes cursor is, per page, and which page is open (saved in the
@@ -2259,6 +2339,7 @@ impl eframe::App for App {
                 self.visual = None;
             }
         }
+        self.watch_db(ctx);
         if self.quit_now {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
