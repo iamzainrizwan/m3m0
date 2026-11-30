@@ -2507,11 +2507,8 @@ impl App {
             let pill = pane;
             let left = match (&self.msg, &self.data) {
                 (Some(m), _) => m.clone(),
-                (None, Some(Ok(_))) => {
-                    let staged = self.changes.ops.len();
-                    let hint = keys::hint(self.context());
-                    if staged > 0 { format!("{staged} staged · :w commit · u undo   │   {hint}") } else { hint.to_owned() }
-                }
+                // staged edits: the red titlebar dot
+                (None, Some(Ok(_))) => keys::hint(self.context()).to_owned(),
                 (None, Some(Err(_))) => "load failed".into(),
                 (None, None) => "loading…".into(),
             };
@@ -2521,16 +2518,17 @@ impl App {
                 _ => String::new(),
             };
             let err = self.bridge.error.lock().ok().and_then(|e| e.clone());
+            // online / offline is the titlebar dot; only what it can't say goes here
             let br = if self.committing.is_some() {
-                "committing".to_owned()
+                "committing  ·  ".to_owned()
             } else if self.bridge.is_online() {
-                "bridge online".to_owned()
+                String::new()
             } else if let Some(e) = err {
-                if e.contains("busy") { "bridge: in use by another m3m0".to_owned() } else { format!("bridge: {}", e.chars().take(40).collect::<String>()) }
+                if e.contains("busy") { "bridge: in use by another m3m0  ·  ".to_owned() } else { format!("bridge: {}  ·  ", e.chars().take(40).collect::<String>()) }
             } else {
-                "bridge offline".to_owned()
+                String::new()
             };
-            let right = format!("{}  {br}  ·  {db}  {:.0}%  ? keys", self.pending, ctx.zoom_factor() * 100.0);
+            let right = format!("{}  {br}{db}  {:.0}%  ? keys", self.pending, ctx.zoom_factor() * 100.0);
             let rr = p.text(Pos2::new(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, right, f.clone(), COMMENT);
             // left text never runs under the right-hand status
             let clip = Rect::from_min_max(Pos2::new(pill.right() + 14.0, r.top()), Pos2::new(rr.left() - 16.0, r.bottom()));
