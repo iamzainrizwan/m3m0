@@ -321,3 +321,66 @@ fn lerp(a: Color32, b: Color32, k: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k) as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
+
+/// A 3x5 dot font for small labels in the logo's style (letters as capitals).
+fn small_glyph(c: char) -> Option<&'static str> {
+    Some(match c.to_ascii_lowercase() {
+        'a' => ".#.#.#####.##.#",
+        'b' => "##.#.###.#.###.",
+        'c' => ".###..#..#...##",
+        'd' => "##.#.##.##.###.",
+        'e' => "####..##.#..###",
+        'f' => "####..##.#..#..",
+        'g' => ".###..#.##.#.##",
+        'h' => "#.##.#####.##.#",
+        'i' => "###.#..#..#.###",
+        'j' => "..#..#..##.#.#.",
+        'k' => "#.##.###.#.##.#",
+        'l' => "#..#..#..#..###",
+        'm' => "#.########.##.#",
+        'n' => "##.#.##.##.##.#",
+        'o' => ".#.#.##.##.#.#.",
+        'p' => "##.#.###.#..#..",
+        'q' => ".#.#.##.###..##",
+        'r' => "##.#.###.#.##.#",
+        's' => ".###...#...###.",
+        't' => "###.#..#..#..#.",
+        'u' => "#.##.##.##.####",
+        'v' => "#.##.##.##.#.#.",
+        'w' => "#.##.########.#",
+        'x' => "#.##.#.#.#.##.#",
+        'y' => "#.##.#.#..#..#.",
+        'z' => "###..#.#.#..###",
+        '0' => "####.##.##.####",
+        '1' => ".#.##..#..#.###",
+        '2' => "##...#.#.#..###",
+        '3' => "##...#.#...###.",
+        '4' => "#.##.####..#..#",
+        '5' => "####..##...###.",
+        '6' => ".###..####.####",
+        '7' => "###..#.#..#..#.",
+        '8' => "####.#####.####",
+        '9' => "####.####..###.",
+        '-' => "......###......",
+        _ => return None,
+    })
+}
+
+/// Width of `text` in the small dot font at this pitch.
+pub fn dots_width(text: &str, pitch: f32) -> f32 {
+    text.chars().count() as f32 * 4.0 * pitch - pitch
+}
+
+/// `text` in the small dot font, top-left at `tl`: letters in `col`, digits red.
+pub fn paint_dots(p: &egui::Painter, tl: Pos2, text: &str, pitch: f32, col: Color32) {
+    for (i, ch) in text.chars().enumerate() {
+        let Some(g) = small_glyph(ch) else { continue };
+        let c = if ch.is_ascii_digit() { RED } else { col };
+        for (j, b) in g.chars().enumerate() {
+            if b == '#' {
+                let (x, y) = ((i * 4 + j % 3) as f32, (j / 3) as f32);
+                p.rect_filled(Rect::from_min_size(tl + Vec2::new(x * pitch, y * pitch), Vec2::splat(pitch * 0.82)), 0.0, c);
+            }
+        }
+    }
+}

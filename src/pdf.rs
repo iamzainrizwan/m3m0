@@ -180,6 +180,8 @@ pub struct Pdfs {
     /// read-only cursor in text-like files, VISUAL anchor, quiz question
     pub tc: crate::cursor::Cur,
     pub tsel: Option<crate::cursor::Sel>,
+    /// a yank: its range stays shaded for a moment (with the cursor it was yanked at)
+    pub flash: Option<(crate::cursor::Sel, crate::cursor::Cur, std::time::Instant)>,
     pub quiz_cur: usize,
     /// scroll the cursor into view next frame
     pub follow: bool,
@@ -230,7 +232,7 @@ impl Pdfs {
         let (tx, wrx) = channel();
         let (wtx, rx) = channel();
         std::thread::spawn(move || worker(wrx, wtx, repaint));
-        Pdfs { tx, rx, files: vec![], n_week: 0, cur: 0, sizes: HashMap::new(), tex: HashMap::new(), asked: HashSet::new(), scroll: 0.0, zoom: 1.0, key: None, texts: HashMap::new(), images: HashMap::new(), text_scroll: 0.0, set_text_scroll: true, show_answers: false, links: vec![], hinting: None, back: vec![], tc: Default::default(), tsel: None, quiz_cur: 0, follow: false, focused: false, cursor_file: None }
+        Pdfs { tx, rx, files: vec![], n_week: 0, cur: 0, sizes: HashMap::new(), tex: HashMap::new(), asked: HashSet::new(), scroll: 0.0, zoom: 1.0, key: None, texts: HashMap::new(), images: HashMap::new(), text_scroll: 0.0, set_text_scroll: true, show_answers: false, links: vec![], hinting: None, back: vec![], tc: Default::default(), tsel: None, flash: None, quiz_cur: 0, follow: false, focused: false, cursor_file: None }
     }
 
     pub fn set_week(&mut self, module: &str, week_name: &str) {
@@ -367,7 +369,15 @@ impl Pdfs {
         }
         let lines = self.cursor_lines().unwrap_or_default();
         let (texts, images, show_answers) = (&mut self.texts, &mut self.images, self.show_answers);
-        let view = files::View { lines: &lines, cur: self.tc, sel: self.tsel, focused: self.focused };
+        let flash = self.flash.filter(|f| f.2.elapsed().as_secs_f32() < 0.3);
+        if flash.is_some() {
+            ui.ctx().request_repaint();
+        }
+        let (sel, cur) = match (self.tsel, flash) {
+            (None, Some((s, c, _))) => (Some(s), c),
+            (s, _) => (s, self.tc),
+        };
+        let view = files::View { lines: &lines, cur, sel, focused: self.focused };
         let quiz_cur = (self.quiz_cur, self.focused);
         let mut links: Vec<(egui::Rect, String)> = vec![];
         let mut rects: Vec<(usize, egui::Rect)> = vec![];

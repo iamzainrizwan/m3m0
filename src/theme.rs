@@ -74,7 +74,28 @@ pub fn install(ctx: &egui::Context) {
     v.widgets.hovered.weak_bg_fill = SELECTION;
     v.widgets.hovered.bg_stroke.color = GREY1;
     v.widgets.active.bg_fill = CRIMSON;
+    // scroll handles use bg_fill: grey at rest, red while dragged
+    v.widgets.inactive.bg_fill = GREY1;
+    v.widgets.active.bg_fill = RED;
     ctx.set_visuals(v);
+    ctx.style_mut(|s| {
+        s.spacing.scroll = egui::style::ScrollStyle {
+            bar_width: 6.0,
+            floating_width: 3.0,
+            floating_allocated_width: 0.0,
+            handle_min_length: 24.0,
+            bar_inner_margin: 2.0,
+            bar_outer_margin: 0.0,
+            foreground_color: false,
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.0,
+            interact_background_opacity: 0.0,
+            dormant_handle_opacity: 0.6,
+            active_handle_opacity: 0.8,
+            interact_handle_opacity: 1.0,
+            ..egui::style::ScrollStyle::floating()
+        };
+    });
 }
 
 /// card markers (:: >> <> ...) between front and back: red, but quieter than the text

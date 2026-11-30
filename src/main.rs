@@ -283,6 +283,18 @@ struct App {
     swept: Option<std::time::Instant>,
     glitch: Option<std::time::Instant>,
     was_online: bool,
+    /// bullets flashing red (a yank, where a search / jump landed, an undo)
+    flash: Option<(HashSet<String>, std::time::Instant)>,
+    /// notes rows as drawn last frame (rem id -> screen rect), for the dd dissolve
+    row_rects: std::collections::HashMap<String, Rect>,
+    /// deleted rows breaking into dots: (rect, start, seed)
+    dust: Vec<(Rect, std::time::Instant, u32)>,
+    /// a page just opened slides in: (start, from below = 1 / above = -1)
+    slide: Option<(std::time::Instant, f32)>,
+    /// titlebar crumbs typing out: (page id, start)
+    crumbs: (String, f64),
+    /// screen rects of the panes drawn this frame: tree, notes, pdf, chat
+    panes: [Option<Rect>; 4],
 }
 
 fn load(db: Option<PathBuf>) -> Result<Loaded, String> {
@@ -435,6 +447,12 @@ impl App {
             swept: None,
             glitch: None,
             was_online: false,
+            flash: None,
+            row_rects: Default::default(),
+            dust: vec![],
+            slide: None,
+            crumbs: (String::new(), 0.0),
+            panes: [None; 4],
             inhibit: inhibit::Inhibit::default(),
         }
     }
@@ -581,8 +599,81 @@ impl App {
             self.on_title = false;
             self.scroll_notes = true;
             self.restore_place = true;
+            self.slide = Some((std::time::Instant::now(), 1.0));
         }
         self.focus = Focus::Notes;
+    }
+
+    /// The pane with the keys gets a 1px red line on the edges it shares with
+    /// other panes.
+    fn focus_edge(&self, ctx: &egui::Context) {
+        let i = match self.focus {
+            Focus::Tree => 0,
+            Focus::Notes => 1,
+            Focus::Pdf => 2,
+            Focus::Chat => 3,
+        };
+        let Some(r) = self.panes[i] else { return };
+        let screen = ctx.screen_rect();
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("focus-edge")));
+        if r.left() > screen.left() + 1.0 {
+            p.rect_filled(Rect::from_min_size(r.left_top() - Vec2::new(1.0, 0.0), Vec2::new(1.0, r.height())), 0.0, RED);
+        }
+        if r.right() < screen.right() - 1.0 {
+            p.rect_filled(Rect::from_min_size(Pos2::new(r.right(), r.top()), Vec2::new(1.0, r.height())), 0.0, RED);
+        }
+    }
+
+    /// Deleted rows breaking up: their area turns into red / white dots that
+    /// drift and fade (~0.4 s).
+    fn paint_dust(&mut self, ctx: &egui::Context) {
+        self.dust.retain(|d| d.1.elapsed().as_secs_f32() < 0.42);
+        if self.dust.is_empty() {
+            return;
+        }
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("dust")));
+        let hash = |a: u32, b: u32| {
+            let mut x = a.wrapping_mul(0x9E37_79B9) ^ b.wrapping_mul(0x85EB_CA6B);
+            x ^= x >> 15;
+            x = x.wrapping_mul(0x2C1B_3C6D);
+            x ^= x >> 12;
+            (x & 0xffff) as f32 / 65535.0
+        };
+        for (rect, t0, seed) in &self.dust {
+            let k = t0.elapsed().as_secs_f32() / 0.42;
+            let pitch = 5.0;
+            let (cols, rows) = ((rect.width() / pitch) as u32, (rect.height() / pitch) as u32);
+            for cy in 0..rows {
+                for cx in 0..cols {
+                    let i = cy * cols + cx;
+                    let h = hash(i, *seed);
+                    if h > 0.3 {
+                        continue;
+                    }
+                    let (vx, vy) = (hash(i, seed ^ 1) - 0.5, hash(i, seed ^ 2) - 0.75);
+                    let at = rect.min + Vec2::new(cx as f32 * pitch + vx * 60.0 * k, cy as f32 * pitch + vy * 50.0 * k);
+                    let col = if h < 0.08 { FG_BRIGHT } else { RED };
+                    p.rect_filled(Rect::from_min_size(at, Vec2::splat(2.6 * (1.0 - k * 0.5))), 0.0, col.gamma_multiply(1.0 - k));
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Flash these bullets red for a moment.
+    fn flash_rows(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.flash = Some((ids.into_iter().collect(), std::time::Instant::now()));
+    }
+
+    /// The rows of rem `id` and everything under it, as drawn last frame:
+    /// they break into red dots (dd, d in V).
+    fn dissolve(&mut self, kb: &Kb, id: &str) {
+        let now = std::time::Instant::now();
+        for (i, r) in edit::subtree(kb, id).iter().enumerate() {
+            if let Some(rect) = self.row_rects.get(r) {
+                self.dust.push((*rect, now, (i as u32).wrapping_mul(2654435761) ^ rect.top() as u32));
+            }
+        }
     }
 
     /// RemNote changed its db (a phone edit synced, our own commit landed):
@@ -790,6 +881,8 @@ impl App {
                 if op == 'y' {
                     if let Some(e) = &self.editing {
                         self.reg = Some(editor::Reg::Text(e.buf.clone()));
+                        let w = e.id.clone();
+                        self.flash_rows([w]);
                         self.msg = Some("yanked the title".into());
                     }
                 } else {
@@ -1195,6 +1288,7 @@ impl App {
                 self.on_title = false;
                 self.scroll_notes = true;
                 self.focus = Focus::Notes;
+                self.flash_rows([id.clone()]);
                 self.msg = Some(format!("/{q}"));
                 return;
             }
@@ -1416,10 +1510,12 @@ impl App {
             ("y", K::Ch('y')) => {
                 let (a, z) = (p.tc.line, (p.tc.line + n - 1).min(lines.len().saturating_sub(1)));
                 let t = lines.get(a..=z).map(|l| l.join("\n")).unwrap_or_default();
+                p.flash = Some((cursor::Sel { line: z, col: 0, linewise: true }, p.tc, std::time::Instant::now()));
                 self.yank(t, &plural(z + 1 - a, "line"));
             }
             ("", K::Ch('y' | 'd' | 'x')) if p.tsel.is_some() => {
                 let t = cursor::selected(&lines, p.tsel.as_ref().unwrap(), &p.tc);
+                p.flash = p.tsel.map(|s| (s, p.tc, std::time::Instant::now()));
                 p.tsel = None;
                 self.yank(t, "selection");
             }
@@ -1561,6 +1657,10 @@ impl App {
         let f = self.focus;
         self.open_week(w);
         self.focus = f;
+        // ctrl-k: the earlier week comes in from above
+        if let (true, Some(sl)) = (by < 0, &mut self.slide) {
+            sl.1 = -1.0;
+        }
     }
 
     fn handle_overlay(&mut self, ctx: &egui::Context, k: K) {
@@ -2387,10 +2487,13 @@ impl eframe::App for App {
             }
         };
 
+        self.panes = [None; 4];
         self.sidebar(ctx, data);
         self.pdf_panel(ctx, data);
         self.chat_panel(ctx, data);
         self.notes(ctx, data);
+        self.focus_edge(ctx);
+        self.paint_dust(ctx);
         self.boot.show(ctx, Some(&data.log), BAR_LOGO);
         self.data = taken;
         self.overlays(ctx);
@@ -2449,7 +2552,23 @@ impl App {
                 let m = self.week.as_ref().and_then(|w| d.kb.q.get(w)?.get("parent").and_then(|p| p.as_str())).map(|m| d.kb.name(m));
                 let w = self.week.as_ref().map(|w| d.kb.name(w));
                 let crumbs: Vec<String> = [m, w].into_iter().flatten().collect();
-                p.text(Pos2::new(92.0, r.center().y), Align2::LEFT_CENTER, crumbs.join("  /  "), FontId::monospace(13.0), FG_DIM);
+                let full = crumbs.join("  /  ");
+                // a new page: its crumbs type out, a red block caret ahead of them
+                let now = ctx.input(|i| i.time);
+                // keyed by the page, so retyping its title doesn't replay it
+                let page = self.week.clone().unwrap_or_default();
+                if self.crumbs.0 != page {
+                    self.crumbs = (page, now);
+                }
+                let n = ((now - self.crumbs.1) * 110.0) as usize;
+                let shown: String = full.chars().take(n).collect();
+                let f = FontId::monospace(13.0);
+                let t = p.text(Pos2::new(92.0, r.center().y), Align2::LEFT_CENTER, shown, f.clone(), FG_DIM);
+                if n < full.chars().count() {
+                    let x = if t.width() > 0.0 { t.right() + 1.0 } else { 92.0 };
+                    p.rect_filled(Rect::from_min_size(Pos2::new(x, r.center().y - 7.0), Vec2::new(7.5, 14.0)), 0.0, RED_CURSOR);
+                    ctx.request_repaint();
+                }
             }
             // two dots left of the window buttons: RemNote connected, then staged edits
             let staged = self.changes.ops.len();
@@ -2627,6 +2746,7 @@ impl App {
             .exact_width(self.cfg.sidebar_w)
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 6, right: 6, top: 8, bottom: 8 }))
             .show_animated(ctx, self.cfg.sidebar_open, |ui| {
+                self.panes[0] = Some(ui.clip_rect());
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (i, (id, is_mod)) in rows.iter().enumerate() {
@@ -2850,6 +2970,7 @@ impl App {
             .exact_width(w)
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 8 }))
             .show_animated(ctx, self.cfg.chat_open && self.no_uni.is_none(), |ui| {
+                self.panes[3] = Some(ui.clip_rect());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("\u{f075} claude").color(if focused { RED_BRIGHT } else { FG_DIM }).family(bold()).size(13.5));
                     let m = chat.module.clone().unwrap_or_else(|| "asks about the open module".into());
@@ -2961,6 +3082,7 @@ impl App {
             .exact_width(self.cfg.pdf_w)
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 8 }))
             .show_animated(ctx, self.cfg.pdf_open && self.no_uni.is_none(), |ui| {
+                self.panes[2] = Some(ui.clip_rect());
                 // file switcher: [ / ] in the panel
                 let n = self.pdfs.files.len();
                 ui.horizontal(|ui| {
@@ -3020,6 +3142,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 24, right: 12, top: 16, bottom: 0 }))
             .show(ctx, |ui| {
+                self.panes[1] = Some(ui.clip_rect());
                 let Some(w) = self.week.clone() else {
                     ui.centered_and_justified(|ui| {
                         ui.label(RichText::new("pick a week  ·  j/k to move, l to open, ? for keys").color(COMMENT).size(NOTE_TEXT))
@@ -3028,11 +3151,23 @@ impl App {
                 };
                 let rows = note_rows(&d.kb, &w, &self.folded);
                 self.note_cur = self.note_cur.min(rows.len().saturating_sub(1));
+                self.row_rects.clear();
                 let mut clicked_ref: Option<String> = None;
                 // V over bullets: the selected row range
                 let vis = self.visual.as_ref().and_then(|a| rows.iter().position(|r| &r.0 == a)).map(|a| (a.min(self.note_cur), a.max(self.note_cur)));
                 let mut editing = self.editing.take();
+                let slide = self.slide.map(|(t, dir)| (t.elapsed().as_secs_f32() / 0.12, dir)).filter(|s| s.0 < 1.0);
+                if slide.is_none() {
+                    self.slide = None;
+                }
                 let so = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    // a page just opened slides in (from below, or above for ctrl-k)
+                    if let Some((k, dir)) = slide {
+                        let e = 1.0 - (1.0 - k).powi(3);
+                        ui.add_space(dir * (1.0 - e) * 36.0);
+                        ui.multiply_opacity(0.35 + 0.65 * e);
+                        ui.ctx().request_repaint();
+                    }
                     let width = (ui.available_width() - 12.0).min(MEASURE);
                     let pad = ((ui.available_width() - width) / 2.0).max(0.0);
                     ui.horizontal_top(|ui| {
@@ -3046,7 +3181,10 @@ impl App {
                             let fill = if on_title { SELECTION } else { BG_ALT };
                             let banner = egui::Frame::new().fill(fill).inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 14 }).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.label(RichText::new(if kicker.is_empty() { "page".to_owned() } else { kicker.to_lowercase() }).size(12.5).color(FG_DIM));
+                                // the module in the logo's dot-matrix style (digits red)
+                                let k = if kicker.is_empty() { "page".to_owned() } else { kicker.to_lowercase() };
+                                let (kr, _) = ui.allocate_exact_size(Vec2::new(boot::dots_width(&k, 2.8), 2.8 * 5.0), Sense::hover());
+                                boot::paint_dots(ui.painter(), kr.min, &k, 2.8, FG);
                                 ui.add_space(4.0);
                                 match editing.as_mut().filter(|e| e.id == w) {
                                     Some(e) => editor::edit_ui_font(ui, e, &d.kb, FontId::new(TITLE_TEXT, bold())),
@@ -3123,6 +3261,13 @@ impl App {
                                 }
                                 rects.push(resp.rect);
                                 bases.push(base);
+                                self.row_rects.insert(id.clone(), resp.rect);
+                                if let Some(k) = self.flash.as_ref().filter(|f| f.0.contains(id)).map(|f| f.1.elapsed().as_secs_f32() / 0.35) {
+                                    if k < 1.0 {
+                                        ui.painter().rect_filled(resp.rect, 0.0, RED_BRIGHT.gamma_multiply(0.28 * (1.0 - k)));
+                                        ui.ctx().request_repaint();
+                                    }
+                                }
                                 if sel && self.scroll_notes {
                                     resp.scroll_to_me(self.scroll_align);
                                 }
@@ -3188,6 +3333,7 @@ impl App {
         self.on_title = false;
         self.scroll_notes = true;
         self.focus = Focus::Notes;
+        self.flash_rows([id.to_owned()]);
         if let Some(m) = d.kb.module_of(&page).or_else(|| d.mods.iter().find(|m| **m == page).cloned()) {
             self.open_mods.insert(m);
         }
@@ -3679,7 +3825,14 @@ fn row_ext(ui: &mut egui::Ui, id: impl std::hash::Hash, sel: bool, focused: bool
 fn modal(ctx: &egui::Context, title: &str, screen: Rect, size: Vec2, add: impl FnOnce(&mut egui::Ui)) {
     ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("dim"))).rect_filled(screen, 0.0, Color32::from_black_alpha(170));
     let size = size.min(screen.size() - Vec2::splat(40.0));
-    egui::Area::new(egui::Id::new(("modal", title)))
+    // just opened (not drawn last frame): a red scan line reveals it top to bottom
+    let mem = egui::Id::new(("modal-seen", title));
+    let pass = ctx.cumulative_pass_nr();
+    let now = ctx.input(|i| i.time);
+    let (last, opened): (u64, f64) = ctx.data(|d| d.get_temp(mem)).unwrap_or((0, now));
+    let opened = if last + 1 < pass { now } else { opened };
+    ctx.data_mut(|d| d.insert_temp(mem, (pass, opened)));
+    let shown = egui::Area::new(egui::Id::new(("modal", title)))
         .order(egui::Order::Foreground)
         .fixed_pos(screen.center() - size / 2.0)
         .show(ctx, |ui| {
@@ -3691,6 +3844,15 @@ fn modal(ctx: &egui::Context, title: &str, screen: Rect, size: Vec2, add: impl F
                 add(ui);
             });
         });
+    let k = ((now - opened) / 0.18) as f32;
+    if k < 1.0 {
+        let r = shown.response.rect;
+        let y = r.top() + r.height() * (1.0 - (1.0 - k).powi(3));
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new(("modal-scan", title))));
+        p.rect_filled(Rect::from_min_max(Pos2::new(r.left(), y), r.max), 0.0, BG);
+        p.rect_filled(Rect::from_min_max(Pos2::new(r.left(), y - 1.0), Pos2::new(r.right(), y + 1.0)), 0.0, RED_BRIGHT);
+        ctx.request_repaint();
+    }
 }
 
 /// Undecorated windows need their own edge resizing (when not maximised).

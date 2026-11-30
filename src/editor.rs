@@ -535,6 +535,9 @@ impl App {
             (_, K::Esc | K::Ch('V')) => self.visual = None,
             (_, K::Ch('d' | 'x')) => {
                 self.reg = Some(Reg::Bullets(clip(&d.kb, &tops)));
+                for t in &tops {
+                    self.dissolve(&d.kb, t);
+                }
                 self.changes.begin();
                 for t in &tops {
                     self.delete(d, t);
@@ -546,6 +549,7 @@ impl App {
             }
             (_, K::Ch('y')) => {
                 let c = clip(&d.kb, &tops);
+                self.flash_rows(tops.iter().flat_map(|t| edit::subtree(&d.kb, t)));
                 self.msg = Some(format!("yanked {}", plural(c.len(), "bullet")));
                 self.reg = Some(Reg::Bullets(c));
                 self.visual = None;
@@ -693,6 +697,11 @@ impl App {
         let text: String = e.buf.chars().skip(a).take(z - a).collect();
         if !text.is_empty() {
             self.reg = Some(Reg::Text(text));
+        }
+        if op == 'y' && z > a {
+            let id = e.id.clone();
+            self.flash_rows([id]);
+            return;
         }
         if op != 'y' && z > a {
             e.hist.push((e.buf.clone(), e.sel.1));
@@ -993,6 +1002,7 @@ impl App {
             }
             ("y", K::Ch('y')) => {
                 if let Some(c) = cur {
+                    self.flash_rows(edit::subtree(&d.kb, &c));
                     let clip = clip(&d.kb, &[c]);
                     self.msg = Some(format!("yanked {}", plural(clip.len(), "bullet")));
                     self.reg = Some(Reg::Bullets(clip));
@@ -1028,6 +1038,7 @@ impl App {
             ("d", K::Ch('d')) => {
                 if let Some(c) = cur {
                     self.reg = Some(Reg::Bullets(clip(&d.kb, std::slice::from_ref(&c))));
+                    self.dissolve(&d.kb, &c);
                     self.delete(d, &c);
                 }
             }
@@ -1074,7 +1085,10 @@ impl App {
             ("", K::Ch('u')) => {
                 for _ in 0..n {
                     match self.changes.undo(&mut d.kb) {
-                        Some(f) => self.cursor_to(d, &f),
+                        Some(f) => {
+                            self.cursor_to(d, &f);
+                            self.flash_rows([f]);
+                        }
                         None => {
                             self.msg = Some("nothing to undo".into());
                             break;
@@ -1085,7 +1099,10 @@ impl App {
             ("", K::Ctrl('r')) => {
                 for _ in 0..n {
                     match self.changes.redo(&mut d.kb) {
-                        Some(f) => self.cursor_to(d, &f),
+                        Some(f) => {
+                            self.cursor_to(d, &f);
+                            self.flash_rows([f]);
+                        }
                         None => break,
                     }
                 }

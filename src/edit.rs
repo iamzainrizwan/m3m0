@@ -162,8 +162,10 @@ impl Changes {
         let mut focus = None;
         for _ in 0..n {
             let op = self.ops.pop()?;
-            apply(kb, &inverse(&op));
-            focus = focus_of(&op);
+            let inv = inverse(&op);
+            apply(kb, &inv);
+            // the rem undo brought back or changed (a restored delete: that rem)
+            focus = focus_of(&inv).filter(|f| kb.q.contains_key(f)).or_else(|| focus_of(&op));
             self.redo.push(op);
         }
         self.redo_steps.push(n);
