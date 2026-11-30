@@ -21,6 +21,6 @@ env -u DISPLAY -u WAYLAND_DISPLAY \
   WAYLAND_DISPLAY="$1" M3M0_SHOTS="$2" M3M0_OPEN="$3" M3M0_OPEN_ID="$4" M3M0_KEYS="$5" timeout "$6" "$7" >/dev/null 2>&1 || true
   kill $shell 2>/dev/null; wait $shell 2>/dev/null || true
 ' sh "$sock" "$out" "${2:-}" "${M3M0_OPEN_ID:-}" "${3:-}" "${M3M0_TIMEOUT:-30}" "$app" >/dev/null 2>&1 || true
-[ -s "$out/09.png" ] && break
+ls "$out"/*.png >/dev/null 2>&1 && break
 done
-[ -s "$out/09.png" ] || echo "preview: no frame captured (headless gnome-shell or the app failed)" >&2
+ls "$out"/*.png >/dev/null 2>&1 || echo "preview: no frame captured (headless gnome-shell or the app failed)" >&2

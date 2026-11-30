@@ -105,6 +105,13 @@ fn pieces(ui: &egui::Ui, kb: &Kb, math: &mut Math, sp: &[Span], st: &Style, out:
     }
 }
 
+/// A square bullet where a `•` of text size `size` would sit, on baseline `base`.
+pub fn square_bullet(p: &egui::Painter, left: f32, base: f32, size: f32, col: Color32) {
+    let side = (size * 0.34).round();
+    let c = Pos2::new(left + size * 0.32, base - size * 0.33);
+    p.rect_filled(Rect::from_center_size(c, Vec2::splat(side)), 0.0, col);
+}
+
 /// Draw `line`. Returns the rects of [[refs]] (for clicks).
 pub fn line(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, l: &Line, st: &Style) -> Vec<(Rect, String)> {
     line_base(ui, kb, math, l, st).0
@@ -128,7 +135,7 @@ pub fn line_base(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, l: &Line, st: &Sty
         _ => None,
     };
     if let Some(m) = marker {
-        ps.push(text_piece(ui, RichText::new(format!(" {m} ")).size(st.size).color(RED), None));
+        ps.push(text_piece(ui, RichText::new(format!(" {m} ")).size(st.size).color(MARKER), None));
         let back = Style { size: st.size, color: st.color, bold: false, bullet: None };
         pieces(ui, kb, math, &l.back, &back, &mut ps);
     }
@@ -186,8 +193,14 @@ pub fn line_base(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, l: &Line, st: &Sty
         let base = y + asc;
         if ri == 0 {
             if let Some(b) = &bullet {
-                if let Look::Text(g) = &b.look {
-                    p.galley(Pos2::new(rect.left(), base - b.asc), g.clone(), FG);
+                match st.bullet {
+                    // the dot is drawn as a square (BlexMono has no square glyph)
+                    Some(("•", c)) => square_bullet(p, rect.left(), base, st.size, c),
+                    _ => {
+                        if let Look::Text(g) = &b.look {
+                            p.galley(Pos2::new(rect.left(), base - b.asc), g.clone(), FG);
+                        }
+                    }
                 }
             }
         }

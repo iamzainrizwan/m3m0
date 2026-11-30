@@ -278,6 +278,11 @@ struct App {
     db_checked: f64,
     db_stale: bool,
     refresh: Option<mpsc::Receiver<Result<Loaded, String>>>,
+    /// titlebar flair: the red sweep after a commit, the logo glitch (commit,
+    /// reload, remnote connecting), and the last bridge state seen
+    swept: Option<std::time::Instant>,
+    glitch: Option<std::time::Instant>,
+    was_online: bool,
 }
 
 fn load(db: Option<PathBuf>) -> Result<Loaded, String> {
@@ -427,6 +432,9 @@ impl App {
             db_checked: 0.0,
             db_stale: false,
             refresh: None,
+            swept: None,
+            glitch: None,
+            was_online: false,
             inhibit: inhibit::Inhibit::default(),
         }
     }
@@ -645,6 +653,7 @@ impl App {
             }
         }
         self.data = Some(Ok(new));
+        self.glitch = Some(std::time::Instant::now());
     }
 
     /// Where the notes cursor is, per page, and which page is open (saved in the
@@ -679,6 +688,11 @@ impl App {
 
     /// M3M0_OPEN="FC2/Week 8" opens a week on load (for previews).
     fn preselect(&mut self) {
+        // M3M0_FX: play the commit sweep and logo glitch on load (previews)
+        if std::env::var("M3M0_FX").is_ok() {
+            self.swept = Some(std::time::Instant::now() + std::time::Duration::from_millis(4000));
+            self.glitch = self.swept;
+        }
         // M3M0_OPEN_ID=<rem id>: open any rem as the page (scratch-tree tests)
         if let (Some(id), Some(Ok(_))) = (std::env::var("M3M0_OPEN_ID").ok().filter(|s| !s.is_empty()), &self.data) {
             self.open_week(id);
@@ -1917,6 +1931,10 @@ impl App {
             self.quit_now = true;
         }
         self.quit_after_commit = false;
+        if out.done > 0 {
+            self.swept = Some(std::time::Instant::now());
+            self.glitch = self.swept;
+        }
         self.msg = Some(match out.err {
             None => format!("committed {} changes to RemNote", out.done),
             Some(e) => format!("committed {} of {}; stopped: {e} (the rest stay staged)", out.done, ops.len()),
@@ -2095,7 +2113,7 @@ impl App {
                 let restart = arg == Some("restart");
                 if restart && bridge::remnote_running() {
                     bridge::stop_remnote();
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    std::thread::sleep(std::time::Duration::from_millis(4000));
                 }
                 self.msg = Some(match (bridge::remnote_running(), bridge::launch_remnote()) {
                     (true, _) => "RemNote is already running (:remnote restart to reload the plugin)".into(),
@@ -2402,10 +2420,31 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
             }
             let p = ui.painter();
+            let online = self.bridge.is_online();
+            if online && !self.was_online {
+                self.glitch = Some(std::time::Instant::now());
+            }
+            self.was_online = online;
             if self.boot.finished {
-                boot::paint_logo(p, BAR_LOGO.0, BAR_LOGO.1, 1.0);
+                match self.glitch.map(|t| t.elapsed().as_secs_f32() / 0.6) {
+                    Some(k) if k < 1.0 => {
+                        boot::paint_logo_glitch(p, BAR_LOGO.0, BAR_LOGO.1, k);
+                        ctx.request_repaint();
+                    }
+                    _ => boot::paint_logo(p, BAR_LOGO.0, BAR_LOGO.1, 1.0),
+                }
             }
             p.line_segment([r.left_bottom(), r.right_bottom()], (1.0, GREY0));
+            // after a commit a red line runs along the bar's bottom edge, then fades
+            if let Some(e) = self.swept.map(|t| t.elapsed().as_secs_f32()) {
+                if e < 0.9 {
+                    let run = 1.0 - (1.0 - (e / 0.45).min(1.0)).powi(3);
+                    let fade = 1.0 - ((e - 0.45) / 0.45).clamp(0.0, 1.0);
+                    let x = r.left() + r.width() * run;
+                    p.rect_filled(Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 2.0), Pos2::new(x, r.bottom())), 0.0, RED_BRIGHT.gamma_multiply(fade));
+                    ctx.request_repaint();
+                }
+            }
             if let Some(Ok(d)) = &self.data {
                 let m = self.week.as_ref().and_then(|w| d.kb.q.get(w)?.get("parent").and_then(|p| p.as_str())).map(|m| d.kb.name(m));
                 let w = self.week.as_ref().map(|w| d.kb.name(w));
@@ -3056,6 +3095,9 @@ impl App {
                                         Some(h) => {
                                             let st = render::Style { size: HEADINGS[h.min(4) as usize], color: FG_BRIGHT, bold: true, bullet: None };
                                             (refs, base) = render::line_base(ui, &d.kb, math, &line, &st);
+                                            // a short red bar in the margin marks each heading
+                                            let hr = ui.min_rect();
+                                            ui.painter().rect_filled(Rect::from_min_size(Pos2::new(hr.left() - 12.0, hr.top() + hr.height() * 0.22), Vec2::new(3.0, hr.height() * 0.56)), 0.0, RED);
                                             if folded {
                                                 ui.label(RichText::new(" …").color(RED).size(NOTE_TEXT));
                                             }
@@ -3677,8 +3719,13 @@ fn edge_resize(ctx: &egui::Context) {
 fn shots(ctx: &egui::Context) {
     let Ok(dir) = std::env::var("M3M0_SHOTS") else { return };
     let last: f64 = std::env::var("M3M0_LAST").ok().and_then(|v| v.parse().ok()).unwrap_or(5.5);
+    // M3M0_AT="2.0,2.05,..." overrides the frame times (bursts for animations)
     #[allow(non_snake_case)]
-    let AT: [f64; 10] = [0.25, 0.7, 1.1, 1.45, 1.6, 1.85, 2.3, 2.9, 3.25, last];
+    let AT: Vec<f64> = std::env::var("M3M0_AT")
+        .ok()
+        .map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect::<Vec<f64>>())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![0.25, 0.7, 1.1, 1.45, 1.6, 1.85, 2.3, 2.9, 3.25, last]);
     let t = ctx.input(|i| i.time);
     let id = egui::Id::new("shot-n");
     let n: usize = ctx.data(|d| d.get_temp(id)).unwrap_or(0);

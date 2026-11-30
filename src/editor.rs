@@ -1312,7 +1312,8 @@ pub fn edit_bullet(ui: &mut egui::Ui) {
     let (_, tb) = baseline(RichText::new("x").font(FontId::monospace(NOTE_TEXT)));
     let h = ui.fonts(|f| f.row_height(&FontId::monospace(NOTE_TEXT)));
     let (r, _) = ui.allocate_exact_size(Vec2::new(dot.size().x, h), Sense::hover());
-    ui.painter().galley(Pos2::new(r.min.x, r.min.y + tb - db), dot, RED);
+    let _ = db;
+    render::square_bullet(ui.painter(), r.min.x, r.min.y + tb, NOTE_TEXT, RED);
     // render::line packs the bullet and text with no gap
     ui.add_space(-ui.spacing().item_spacing.x);
 }
@@ -1356,12 +1357,72 @@ pub fn vim_box(ui: &mut egui::Ui, id: egui::Id, e: &mut Editing, font: FontId, r
         let r = at(c);
         let nx = at(c + 1);
         let w = if c < n && (nx.min.y - r.min.y).abs() < 1.0 && nx.min.x > r.min.x { nx.min.x - r.min.x } else { size * 0.6 };
-        ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(w, r.height())), 0.0, RED_CURSOR.gamma_multiply(0.55));
+        smear(ui, (id, e.id.clone(), c), Rect::from_min_size(r.min, Vec2::new(w, r.height())), RED_CURSOR.gamma_multiply(0.55));
     }
     if !out.response.has_focus() {
         out.response.request_focus();
     }
     out.response
+}
+
+/// The block cursor, smeared when it jumps: the head lands at once, the tail
+/// catches up over ~150 ms (only when the cursor moves, not when the page scrolls).
+fn smear(ui: &egui::Ui, at: impl std::hash::Hash, head: Rect, col: Color32) {
+    let ctx = ui.ctx();
+    let key = egui::Id::new(&at);
+    let mem = egui::Id::new("cursor-smear");
+    let now = ctx.input(|i| i.time);
+    const DUR: f64 = 0.15;
+    // (cursor spot, its last head, smear start, smear t0)
+    let last: Option<(egui::Id, Rect, Rect, f64)> = ctx.data(|d| d.get_temp(mem));
+    let (from, t0) = match last {
+        Some((k, _, from, t0)) if k == key => (from, t0),
+        Some((_, prev, from, t0)) => {
+            // moved: start from wherever the tail was drawn last frame
+            let e = ease(((now - t0) / DUR) as f32);
+            (lerp_rect(from, prev, e), now)
+        }
+        None => (head, now - DUR),
+    };
+    ctx.data_mut(|d| d.insert_temp(mem, (key, head, from, t0)));
+    let k = ((now - t0) / DUR) as f32;
+    let p = ui.painter();
+    if k < 1.0 {
+        let tail = lerp_rect(from, head, ease(k));
+        let pts = [tail.left_top(), tail.right_top(), tail.left_bottom(), tail.right_bottom(), head.left_top(), head.right_top(), head.left_bottom(), head.right_bottom()];
+        p.add(egui::Shape::convex_polygon(hull(&pts), col.gamma_multiply(0.6), egui::Stroke::NONE));
+        ctx.request_repaint();
+    }
+    p.rect_filled(head, 0.0, col);
+}
+
+fn ease(k: f32) -> f32 {
+    let k = k.clamp(0.0, 1.0);
+    1.0 - (1.0 - k).powi(3)
+}
+
+fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect::from_min_max(a.min.lerp(b.min, t), a.max.lerp(b.max, t))
+}
+
+/// Convex hull (monotone chain), clockwise on screen.
+fn hull(pts: &[Pos2]) -> Vec<Pos2> {
+    let mut v: Vec<Pos2> = pts.to_vec();
+    v.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    let cross = |o: Pos2, a: Pos2, b: Pos2| (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+    let mut h: Vec<Pos2> = vec![];
+    for pass in 0..2 {
+        let start = h.len();
+        let it: Box<dyn Iterator<Item = &Pos2>> = if pass == 0 { Box::new(v.iter()) } else { Box::new(v.iter().rev()) };
+        for &p in it {
+            while h.len() >= start + 2 && cross(h[h.len() - 2], h[h.len() - 1], p) <= 0.0 {
+                h.pop();
+            }
+            h.push(p);
+        }
+        h.pop();
+    }
+    h
 }
 
 /// The text box for the bullet being edited, plus the [[ autocomplete popup.

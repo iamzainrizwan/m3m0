@@ -40,6 +40,23 @@ pub fn paint_logo(p: &egui::Painter, tl: Pos2, pitch: f32, alpha: f32) {
     }
 }
 
+/// The logo mid-glitch, `k` 0 -> 1 as it settles: dots jump sideways, swap red /
+/// white or drop out, in steps (so it flickers rather than smears).
+pub fn paint_logo_glitch(p: &egui::Painter, tl: Pos2, pitch: f32, k: f32) {
+    let left = 1.0 - k.clamp(0.0, 1.0);
+    let step = (k * 14.0) as u32;
+    for (i, (c, r, red)) in logo_dots().into_iter().enumerate() {
+        let (h, h2) = (hash(i as u32, step), hash(i as u32 ^ 0x5bd1, step));
+        if h < left * 0.12 {
+            continue;
+        }
+        let dx = if h < left * 0.45 { (if h2 < 0.5 { -pitch } else { pitch }) * (1.0 + (h2 * 3.0).floor()) } else { 0.0 };
+        let red = if h2 < left * 0.3 { !red } else { red };
+        let ctr = tl + Vec2::new((c + 0.5) * pitch + dx, (r + 0.5) * pitch);
+        p.rect_filled(Rect::from_center_size(ctr, Vec2::splat(pitch * 0.86)), 0.0, if red { RED } else { FG_BRIGHT });
+    }
+}
+
 struct Particle {
     home: Vec2, // unit square
     ph: f32,

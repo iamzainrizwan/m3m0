@@ -97,7 +97,9 @@ Dev env vars: `M3M0_DB` (db path), `M3M0_OPEN="FC2/Week 8"` (open a week),
 `M3M0_KEYS` (replay keys after boot; `~b` = ctrl-b, newline = enter,
 `\x1b` = esc, `\x08` = backspace, `|` = pause ~0.6 s so the UI can draw before the next keys),
 `M3M0_SHOTS=DIR` (save frames at fixed times, then quit; real keys ignored),
-`M3M0_DEBUG` (log keys), `M3M0_PLUGIN_DIST`.
+`M3M0_DEBUG` (log keys), `M3M0_PLUGIN_DIST`, `M3M0_AT="2.0,2.05,..."` (preview frame
+times, for animation bursts), `M3M0_FX` (play the commit sweep and logo glitch
+after load).
 
 **Show Zain the result, don't describe it.** Use `scripts/preview.sh OUT
 [MODULE/Week N] [KEYS]`: a laptop-sized headless gnome-shell (private D-Bus,

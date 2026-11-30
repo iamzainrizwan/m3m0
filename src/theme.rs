@@ -76,3 +76,6 @@ pub fn install(ctx: &egui::Context) {
     v.widgets.active.bg_fill = CRIMSON;
     ctx.set_visuals(v);
 }
+
+/// card markers (:: >> <> ...) between front and back: red, but quieter than the text
+pub const MARKER: Color32 = Color32::from_rgb(0x8a, 0x1c, 0x1c);
