@@ -77,8 +77,8 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    // previews (M3M0_SHOTS): a fixed laptop-sized window at a fixed spot, so
-    // scripts/preview.sh can put it on the secondary monitor via XWayland
+    // previews (M3M0_SHOTS): a fixed laptop-sized window (scripts/preview.sh runs
+    // it in a headless gnome-shell)
     let preview = std::env::var("M3M0_SHOTS").is_ok();
     let mut vp = egui::ViewportBuilder::default()
         .with_title("m3m0")
@@ -89,14 +89,7 @@ fn main() -> eframe::Result {
         .with_maximized(!preview)
         .with_icon(std::sync::Arc::new(egui::IconData { rgba: icon::rgba(256), width: 256, height: 256 }));
     if preview {
-        let pos = std::env::var("M3M0_PREVIEW_POS").ok().and_then(|p| {
-            let (x, y) = p.split_once(',')?;
-            Some([x.parse().ok()?, y.parse().ok()?])
-        });
         vp = vp.with_inner_size([1706.0, 1066.0]);
-        if let Some(p) = pos {
-            vp = vp.with_position(p);
-        }
     }
     let opts = eframe::NativeOptions {
         viewport: vp,
@@ -275,6 +268,8 @@ struct App {
     uni_for: Option<(String, String)>,
     /// the notes cursor is on the page title (the banner above the bullets)
     on_title: bool,
+    /// a page just opened: put the cursor back where it was last time
+    restore_place: bool,
 }
 
 fn load(db: Option<PathBuf>) -> Result<Loaded, String> {
@@ -418,6 +413,7 @@ impl App {
             no_uni: None,
             uni_for: None,
             on_title: false,
+            restore_place: false,
             inhibit: inhibit::Inhibit::default(),
         }
     }
@@ -563,8 +559,39 @@ impl App {
             self.note_cur = 0;
             self.on_title = false;
             self.scroll_notes = true;
+            self.restore_place = true;
         }
         self.focus = Focus::Notes;
+    }
+
+    /// Where the notes cursor is, per page, and which page is open (saved in the
+    /// config so a relaunch reopens it); a page just opened gets its spot back.
+    fn place(&mut self, d: &Loaded) {
+        let Some(w) = self.week.clone() else { return };
+        let rows = note_rows(&d.kb, &w, &self.folded);
+        if std::mem::take(&mut self.restore_place) {
+            match self.cfg.places.get(&w) {
+                Some(p) if *p == w => self.on_title = true,
+                Some(p) => {
+                    if let Some(i) = rows.iter().position(|r| &r.0 == p) {
+                        self.note_cur = i;
+                        self.on_title = false;
+                    }
+                }
+                None => {}
+            }
+            self.scroll_notes = true;
+        }
+        // tmp ids (staged creates) are no use after a restart
+        let here = if self.on_title { Some(w.clone()) } else { rows.get(self.note_cur).map(|r| r.0.clone()) };
+        if let Some(h) = here.filter(|h| !h.starts_with("tmp")) {
+            if self.cfg.places.get(&w) != Some(&h) {
+                self.cfg.places.insert(w.clone(), h);
+            }
+        }
+        if !w.starts_with("tmp") && self.cfg.last_week.as_ref() != Some(&w) {
+            self.cfg.last_week = Some(w);
+        }
     }
 
     /// M3M0_OPEN="FC2/Week 8" opens a week on load (for previews).
@@ -1996,8 +2023,20 @@ impl eframe::App for App {
                 // modules made here that are gone (deleted in RemNote, or a create dropped)
                 if let Some(Ok(d)) = &self.data {
                     self.cfg.modules.retain(|m| d.kb.q.contains_key(m));
+                    self.cfg.places.retain(|p, _| d.kb.q.contains_key(p));
                 }
                 self.preselect();
+                // reopen the page open last time (also after :e)
+                if let (None, Some(Ok(d))) = (&self.week, &self.data) {
+                    if let Some(w) = self.cfg.last_week.clone().filter(|w| d.kb.q.contains_key(w)) {
+                        if let Some(m) = d.kb.q[&w].get("parent").and_then(|p| p.as_str()).filter(|p| d.mods.iter().any(|m| m == p)) {
+                            self.open_mods.insert(m.to_owned());
+                            self.tree_cur = tree_rows(d, &self.open_mods).iter().position(|r| r.0 == w).unwrap_or(0);
+                            self.scroll_tree = true;
+                        }
+                        self.open_week(w);
+                    }
+                }
             }
         }
         // first run: pick a zoom from the monitor (the laptop is 2560x1600 at 1.5x)
@@ -2131,6 +2170,7 @@ impl eframe::App for App {
                 d.mods_ver = Some(v);
             }
             self.refresh_uni(&d);
+            self.place(&d);
             self.sync_cursor(&mut d);
             self.data = Some(Ok(d));
         }

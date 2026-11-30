@@ -71,7 +71,7 @@ table: `docs/bridge.md`. Review grades go the same way (`review` op).
 - `src/inhibit.rs`: GNOME logout inhibitor while anything is uncommitted
 - `src/boot.rs`, `src/icon.rs`, `src/theme.rs`, `src/config.rs`
 - `plugin/`: the RemNote plugin (TypeScript)
-- `scripts/preview.sh`: frames on the secondary monitor (XWayland)
+- `scripts/preview.sh`: frames from a headless gnome-shell (nothing on screen)
 - `spikes/`: phase 0 experiments; `docs/`: design, plan, storage, bridge
 
 ## Build, run, preview
@@ -100,8 +100,9 @@ Dev env vars: `M3M0_DB` (db path), `M3M0_OPEN="FC2/Week 8"` (open a week),
 `M3M0_DEBUG` (log keys), `M3M0_PLUGIN_DIST`.
 
 **Show Zain the result, don't describe it.** Use `scripts/preview.sh OUT
-[MODULE/Week N] [KEYS]`: a laptop-sized window on the secondary monitor,
-never his main display; previews never read or write his config.
+[MODULE/Week N] [KEYS]`: a laptop-sized headless gnome-shell (private D-Bus,
+throwaway XDG dirs), so no window ever opens on his monitors; previews never
+read or write his config. Never run the app on his real display for checks.
 `M3M0_LAST=40` delays the last frame (chat answers), `M3M0_OPEN_ID` opens any
 rem as the page. Previews go in `~/Documents/claude/m3m0/`.
 **Never replay grade keys (1-4) in review or `:w` on real notes**; test

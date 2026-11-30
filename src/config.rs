@@ -22,11 +22,15 @@ pub struct Config {
     pub relnum: bool,
     /// modules made in m3m0 (rem ids), listed in the tree while they have no weeks
     pub modules: Vec<String>,
+    /// the page open when m3m0 last closed, reopened on launch
+    pub last_week: Option<String>,
+    /// page id -> the bullet the cursor was last on there (the page id = its title)
+    pub places: std::collections::HashMap<String, String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { zoom: None, sidebar_w: 240.0, sidebar_open: true, pdf_open: false, pdf_w: 640.0, chat_open: false, chat_w: 560.0, db: None, scroll: 1.0, relnum: true, modules: vec![] }
+        Config { zoom: None, sidebar_w: 240.0, sidebar_open: true, pdf_open: false, pdf_w: 640.0, chat_open: false, chat_w: 560.0, db: None, scroll: 1.0, relnum: true, modules: vec![], last_week: None, places: Default::default() }
     }
 }
 
