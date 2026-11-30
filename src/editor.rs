@@ -154,8 +154,11 @@ pub struct Ac {
     pub start: usize, // char index of the `[[`
     pub end: usize,   // char index of the cursor
     pub query: String,
-    pub items: Vec<(String, String)>, // (id, name as typed into the token)
+    pub items: Vec<(String, String)>, // (id, name as typed into the token); id "" = a plain word
     pub cur: usize,
+    /// word autocomplete (no `[[`): where each item's replacement starts
+    /// (a rem name can cover the last few words typed). Empty for `[[`.
+    pub starts: Vec<usize>,
 }
 
 const EDIT_ID: &str = "m3m0-edit";
@@ -1109,6 +1112,31 @@ impl App {
                             ac.cur = (ac.cur + ac.items.len() - 1) % ac.items.len();
                             return;
                         }
+                        // word autocomplete: tab picks (a rem becomes a [[ref]]); enter and
+                        // esc keep their usual job
+                        K::Tab if !ac.starts.is_empty() => {
+                            let (id, name) = ac.items[ac.cur].clone();
+                            let start = ac.starts[ac.cur];
+                            let chars: Vec<char> = e.buf.chars().collect();
+                            let before: String = chars[..start].iter().collect();
+                            let typed: String = chars[start..ac.end].iter().collect();
+                            let after: String = chars[ac.end..].iter().collect();
+                            let token = if id.is_empty() {
+                                // keep the case already typed: "Matr" + "ices"
+                                let rest: String = name.chars().skip(typed.chars().count()).collect();
+                                format!("{typed}{rest}")
+                            } else {
+                                e.side.refs.insert(name.clone(), id);
+                                format!("[[{name}]]")
+                            };
+                            e.buf = format!("{before}{token}{after}");
+                            let at = start + token.chars().count();
+                            e.ac = None;
+                            e.sel = (at, at);
+                            e.push = true;
+                            return;
+                        }
+                        _ if !ac.starts.is_empty() => {}
                         K::Tab | K::Enter => {
                             let (id, name) = ac.items[ac.cur].clone();
                             let chars: Vec<char> = e.buf.chars().collect();
@@ -1345,6 +1373,7 @@ pub fn edit_ui(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb) {
 pub fn edit_ui_font(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb, font: FontId) {
     let id = egui::Id::new(EDIT_ID);
     if e.mode != LineMode::Insert {
+        e.ac = None;
         vim_box(ui, id, e, font, 1, false);
         return;
     }
@@ -1413,7 +1442,17 @@ pub fn edit_ui_font(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb, font: FontId) {
             let stale = e.ac.as_ref().is_none_or(|a| a.query != query);
             if stale {
                 let items = complete(kb, &query, &e.id);
-                e.ac = Some(Ac { start, end: caret, query, items, cur: 0 });
+                e.ac = Some(Ac { start, end: caret, query, items, cur: 0, starts: vec![] });
+            } else if let Some(a) = &mut e.ac {
+                a.end = caret;
+            }
+        }
+        // no [[: complete the word being typed (outside `code` / $math$ and the / menu)
+        None if e.slash.is_none() && typing::protected_at(&e.buf, caret).is_none() => {
+            let key = format!("\u{1}{}", tail_words(&upto));
+            if e.ac.as_ref().is_none_or(|a| a.query != key) {
+                let (items, starts) = complete_words(kb, &upto, &e.id);
+                e.ac = Some(Ac { start: 0, end: caret, query: key, items, cur: 0, starts });
             } else if let Some(a) = &mut e.ac {
                 a.end = caret;
             }
@@ -1429,19 +1468,105 @@ pub fn edit_ui_font(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb, font: FontId) {
                     for (i, (_, name)) in a.items.iter().enumerate() {
                         let sel = i == a.cur;
                         let t = RichText::new(name).size(NOTE_TEXT - 1.0).color(if sel { FG_BRIGHT } else { FG_DIM });
+                        let is_ref = !a.starts.is_empty() && !a.items[i].0.is_empty();
                         let r = egui::Frame::new().fill(if sel { SELECTION } else { Color32::TRANSPARENT }).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.add(egui::Label::new(t).truncate().selectable(false));
+                            ui.horizontal(|ui| {
+                                // a rem: picking it writes a [[ref]]
+                                let tag = RichText::new(if is_ref { "[[ ]]" } else { "     " }).size(NOTE_TEXT - 3.0).color(if is_ref { RED_BRIGHT } else { FG_DIM });
+                                ui.add(egui::Label::new(tag).selectable(false));
+                                ui.add(egui::Label::new(t).truncate().selectable(false));
+                            });
                         });
                         if sel {
                             ui.painter().rect_filled(Rect::from_min_size(r.response.rect.min, Vec2::new(2.0, r.response.rect.height())), 0.0, RED_CURSOR);
                         }
                     }
-                    ui.label(RichText::new("tab/enter pick · ctrl-n/p move · esc close").size(11.0).color(COMMENT));
+                    let hint = if a.starts.is_empty() { "tab/enter pick · ctrl-n/p move · esc close" } else { "tab pick · ctrl-n/p move · keep typing to ignore" };
+                    ui.label(RichText::new(hint).size(11.0).color(COMMENT));
                 });
             });
         }
     }
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '-' || c == '\''
+}
+
+/// The last few words before the caret, when the caret sits right after a word.
+fn tail_words(upto: &str) -> String {
+    if !upto.chars().last().is_some_and(char::is_alphanumeric) {
+        return String::new();
+    }
+    let cs: Vec<char> = upto.chars().collect();
+    let mut i = cs.len();
+    let mut words = 0;
+    while i > 0 && words < 4 {
+        while i > 0 && is_word_char(cs[i - 1]) {
+            i -= 1;
+        }
+        words += 1;
+        if i > 0 && cs[i - 1] == ' ' && i > 1 && is_word_char(cs[i - 2]) {
+            i -= 1;
+        } else {
+            break;
+        }
+    }
+    cs[i..].iter().collect::<String>().trim_start().to_owned()
+}
+
+/// Word autocomplete for the text before the caret: rem names that start with
+/// the last 1-4 words (picked as a [[ref]]), then words used at least twice in
+/// the notes that start with the last word; six at most. Returns (items, where each replacement starts).
+pub fn complete_words(kb: &Kb, upto: &str, near: &str) -> (Vec<(String, String)>, Vec<usize>) {
+    let tail = tail_words(upto);
+    let n = upto.chars().count();
+    let words: Vec<&str> = tail.split(' ').collect();
+    let last = words.last().copied().unwrap_or("");
+    if last.chars().count() < 3 {
+        return (vec![], vec![]);
+    }
+    // phrases: the last k words, and where each starts in the bullet
+    let mut phrases: Vec<(String, usize)> = vec![];
+    for k in 1..=words.len() {
+        let p = words[words.len() - k..].join(" ");
+        phrases.push((p.to_lowercase(), n - p.chars().count()));
+    }
+    let module = kb.module_of(near);
+    // (longest phrase first, other module, length, name, id, start)
+    let mut rems: Vec<(std::cmp::Reverse<usize>, bool, usize, String, String, usize)> = vec![];
+    for id in kb.q.keys() {
+        let name = kb.name(id);
+        let len = name.chars().count();
+        if len > 50 || len < 3 || name.contains(['\n', '[', ']', '$', '`']) || name.split(' ').count() > 6 || id == near || kb.is_hidden(id) {
+            continue;
+        }
+        let nl = name.to_lowercase();
+        let Some(k) = phrases.iter().rposition(|(p, _)| nl.starts_with(p.as_str()) && nl.len() > p.len()) else { continue };
+        if kb.is_week(id) {
+            continue;
+        }
+        let same = module.is_some() && kb.module_of(id) == module;
+        rems.push((std::cmp::Reverse(k), !same, len, name, id.clone(), phrases[k].1));
+    }
+    rems.sort();
+    rems.dedup_by(|a, b| a.3.to_lowercase() == b.3.to_lowercase());
+    rems.truncate(4);
+    let mut items: Vec<(String, String)> = rems.iter().map(|r| (r.4.clone(), r.3.clone())).collect();
+    let mut starts: Vec<usize> = rems.iter().map(|r| r.5).collect();
+    let ll = last.to_lowercase();
+    for w in &kb.words {
+        if items.len() >= 6 {
+            break;
+        }
+        let wl = w.to_lowercase();
+        if wl.len() > ll.len() && wl.starts_with(&ll) && !items.iter().any(|(_, x)| x.to_lowercase() == wl) {
+            items.push((String::new(), w.clone()));
+            starts.push(n - last.chars().count());
+        }
+    }
+    (items, starts)
 }
 
 fn flip(c: char) -> char {
@@ -1514,6 +1639,16 @@ fn complete(kb: &Kb, q: &str, near: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tail_words_stops_at_punctuation() {
+        assert_eq!(tail_words("the linear prog"), "the linear prog");
+        assert_eq!(tail_words("so: a b c d e"), "b c d e");
+        assert_eq!(tail_words("x, linear"), "linear");
+        assert_eq!(tail_words("linear "), "");
+        assert_eq!(tail_words("[[Ref]]"), "");
+        assert_eq!(tail_words("a  two"), "two");
+    }
 
     fn ed(buf: &str, start: &str, created: bool) -> Editing {
         let orig = rich::Line { kind: rich::Kind::Plain, front: vec![], back: vec![] };

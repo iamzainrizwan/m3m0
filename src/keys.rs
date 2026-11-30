@@ -90,6 +90,7 @@ pub const HELP: &[Group] = &[
             ("tab / s-tab", "save and indent / outdent, keep editing"),
             ("backspace (empty)", "delete the bullet, edit the one above"),
             ("[[", "reference autocomplete · ctrl-n/p or ↑↓ move · tab/enter pick"),
+            ("(typing a word)", "suggestions: rem names (tab makes a [[ref]], several words work: \"linear prog\") then words from your notes · ctrl-n/p move · tab pick · keep typing to ignore"),
             ("/ (after a space)", "commands: /h2 /ref /cloze /code /math /mcq /multi ... · tab/enter pick"),
             ("ctrl-b / ctrl-i / ctrl-`", "bold / italic / code the selection or word (again to undo)"),
             ("ctrl-m", "wrap the selection or word in $…$"),

@@ -70,6 +70,8 @@ pub struct Kb {
     /// alias id -> its rich text. RemNote keeps aliases on the target rem
     /// (`doc.al = [{aliasId, alias}]`), not as rems of their own.
     pub aliases: HashMap<String, Value>,
+    /// words used in the notes (4+ letters), most used first, for word autocomplete
+    pub words: Vec<String>,
 }
 
 /// Consistent in-memory copy of the live DB (WAL included), never writing to it.
@@ -142,11 +144,60 @@ impl Kb {
         }
         drop(st);
         let db_bytes = std::fs::metadata(db).map(|m| m.len()).unwrap_or(0);
-        Ok(Kb { q, kids, dirs, cards, db_bytes, card_docs, aliases: alias_rt })
+        let mut kb = Kb { q, kids, dirs, cards, db_bytes, card_docs, aliases: alias_rt, words: vec![] };
+        kb.words = kb.vocab();
+        Ok(kb)
     }
 
     pub fn children(&self, i: Option<&str>) -> &[String] {
         self.kids.get(&i.map(str::to_owned)).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Every word of 4+ letters in the notes (outside [[refs]] and $math$), most
+    /// used first, in its most used spelling.
+    fn vocab(&self) -> Vec<String> {
+        let mut seen: HashMap<String, HashMap<String, u32>> = HashMap::new();
+        for d in self.q.values() {
+            for side in ["key", "value"] {
+                let t = self.text(d.get(side), false);
+                let mut skip: Option<char> = None;
+                let mut w = String::new();
+                let mut flush = |w: &mut String| {
+                    if w.chars().count() >= 4 && w.chars().count() <= 30 {
+                        *seen.entry(w.to_lowercase()).or_default().entry(w.clone()).or_default() += 1;
+                    }
+                    w.clear();
+                };
+                for c in t.chars() {
+                    match (skip, c) {
+                        (Some(e), c) if c == e => skip = None,
+                        (Some(_), _) => {}
+                        (None, '$') => skip = Some('$'),
+                        (None, '`') => skip = Some('`'),
+                        (None, '[') => skip = Some(']'),
+                        (None, c) if c.is_alphabetic() || (c == '-' && !w.is_empty()) => {
+                            w.push(c);
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    flush(&mut w);
+                }
+                flush(&mut w);
+            }
+        }
+        let mut out: Vec<(u32, String)> = seen
+            .into_values()
+            .map(|forms| {
+                let n = forms.values().sum();
+                let best = forms.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|f| f.0).unwrap_or_default();
+                (n, best.trim_end_matches('-').to_owned())
+            })
+            .collect();
+        // used once is mostly typos
+        out.retain(|w| w.0 >= 2);
+        out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        out.into_iter().map(|w| w.1).collect()
     }
 
     pub fn text(&self, rt: Option<&Value>, md: bool) -> String {
