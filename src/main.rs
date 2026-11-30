@@ -270,6 +270,8 @@ struct App {
     on_title: bool,
     /// a page just opened: put the cursor back where it was last time
     restore_place: bool,
+    /// zz / zt / zb: where the next notes scroll puts the cursor bullet
+    scroll_align: Option<egui::Align>,
 }
 
 fn load(db: Option<PathBuf>) -> Result<Loaded, String> {
@@ -414,6 +416,7 @@ impl App {
             uni_for: None,
             on_title: false,
             restore_place: false,
+            scroll_align: None,
             inhibit: inhibit::Inhibit::default(),
         }
     }
@@ -706,6 +709,27 @@ impl App {
                 let p = op.to_string();
                 self.edit_key(d, &p, K::Ch(op), n, &rows);
             }
+            editor::Vim::Pass(_) if matches!(k, K::Ch('*' | '#')) && self.pending.is_empty() => {
+                // the word under the cursor, like vim's * / #
+                let word = self.editing.as_ref().map(|e| {
+                    let cs: Vec<char> = e.buf.chars().collect();
+                    match cs.get(e.sel.1) {
+                        Some(c) if c.is_alphanumeric() => {
+                            let (a, z) = typing::inner_word(&cs, e.sel.1);
+                            cs[a..z].iter().collect::<String>()
+                        }
+                        _ => String::new(),
+                    }
+                });
+                match word.filter(|w| !w.is_empty()) {
+                    Some(w) => {
+                        self.close_cursor(d);
+                        self.last_search = Some(w);
+                        self.deferred.push(Deferred::Search(if matches!(k, K::Ch('*')) { 1 } else { -1 }));
+                    }
+                    None => self.msg = Some("no word under the cursor".into()),
+                }
+            }
             editor::Vim::Pass(n) => {
                 self.msg = None;
                 self.close_cursor(d);
@@ -897,6 +921,14 @@ impl App {
                         None => self.msg = Some("no [[ref]] on this line".into()),
                     }
                 }
+            }
+            ("z", K::Ch(c @ ('z' | 't' | 'b'))) if self.focus == Focus::Notes => {
+                self.scroll_align = Some(match c {
+                    'z' => egui::Align::Center,
+                    't' => egui::Align::Min,
+                    _ => egui::Align::Max,
+                });
+                self.scroll_notes = true;
             }
             ("z", K::Ch(c)) => self.fold(d, &nrows, c),
             (_, K::Ch('g')) => self.pending = format!("{digits}g"),
@@ -2887,7 +2919,7 @@ impl App {
                                 self.focus = Focus::Notes;
                             }
                             if on_title && self.scroll_notes {
-                                click.scroll_to_me(None);
+                                click.scroll_to_me(self.scroll_align);
                             }
                             ui.add_space(18.0);
                             let mut rects: Vec<Rect> = Vec::with_capacity(rows.len());
@@ -2944,7 +2976,7 @@ impl App {
                                 rects.push(resp.rect);
                                 bases.push(base);
                                 if sel && self.scroll_notes {
-                                    resp.scroll_to_me(None);
+                                    resp.scroll_to_me(self.scroll_align);
                                 }
                                 if resp.clicked() {
                                     self.note_cur = i;
@@ -2966,6 +2998,7 @@ impl App {
                     });
                 });
                 self.scroll_notes = false;
+                self.scroll_align = None;
                 self.editing = editing;
                 if let Some(r) = clicked_ref {
                     self.goto(d, &r);

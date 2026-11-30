@@ -61,6 +61,8 @@ pub const HELP: &[Group] = &[
             ("za / zc / zo", "toggle / close / open fold"),
             ("zM / zR", "fold everything / unfold everything"),
             ("n / N", "next / previous match of the last / search"),
+            ("* / #", "search the page for the word under the cursor, forward / back"),
+            ("zz / zt / zb", "scroll so the cursor bullet sits mid-screen / at the top / at the bottom"),
         ],
     },
     Group {
@@ -260,7 +262,7 @@ pub fn which(prefix: &str, ctx: &str) -> Vec<(&'static str, &'static str)> {
         ("g", "cards") => vec![("g", "top"), ("l", "link your card"), ("L", "unlink")],
         ("g", "pdf") => vec![("g", "top of file")],
         ("g", _) => vec![("g", "top"), ("d", "go to [[ref]] on this bullet"), ("b", "what links here"), ("a", "ask claude about this bullet"), ("l", "link to a claude card"), ("r", "review this page's due cards"), ("R", "review this module")],
-        ("z", _) => vec![("a", "toggle fold"), ("c", "close fold"), ("o", "open fold"), ("M", "fold all"), ("R", "unfold all")],
+        ("z", _) => vec![("a", "toggle fold"), ("c", "close fold"), ("o", "open fold"), ("M", "fold all"), ("R", "unfold all"), ("z", "cursor bullet mid-screen"), ("t", "to the top"), ("b", "to the bottom")],
         ("d", _) => vec![("d", "delete bullet (and children)")],
         ("y", _) => vec![("y", "yank bullet (and children)")],
         (">", _) => vec![(">", "indent")],
