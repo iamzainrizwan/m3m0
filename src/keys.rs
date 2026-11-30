@@ -252,6 +252,7 @@ pub const HELP: &[Group] = &[
             ("double-click", "fold a bullet · open a graph node"),
             ("drag edges", "resize sidebar / pdf panel / window"),
             ("drag top bar", "move window · double-click maximises"),
+            ("titlebar dots", "left: remnote connected (filled) · right, red: staged edits waiting for :w · hover for detail"),
         ],
     },
 ];

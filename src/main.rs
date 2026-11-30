@@ -2331,6 +2331,33 @@ impl App {
                 let crumbs: Vec<String> = [m, w].into_iter().flatten().collect();
                 p.text(Pos2::new(92.0, r.center().y), Align2::LEFT_CENTER, crumbs.join("  /  "), FontId::monospace(13.0), FG_DIM);
             }
+            // two dots left of the window buttons: RemNote connected, then staged edits
+            let staged = self.changes.ops.len();
+            let typing = self.editing.as_ref().is_some_and(|e| e.unsaved());
+            let online = self.bridge.is_online();
+            let dots: [(bool, Color32, String); 2] = [
+                (online, FG, if online { "remnote connected: :w and review grades go through".into() } else { "remnote not connected: :w or :remnote starts it".into() }),
+                (
+                    staged > 0 || typing,
+                    RED_BRIGHT,
+                    match (staged, typing) {
+                        (0, false) => "nothing staged".into(),
+                        (0, true) => "typing: the bullet is staged when the cursor leaves it".into(),
+                        (n, _) => format!("{n} staged {} · :diff to look, :w to commit", plural(n, "change")),
+                    },
+                ),
+            ];
+            let x0 = r.right() - 40.0 * 3.0 - 34.0;
+            for (i, (on, col, tip)) in dots.into_iter().enumerate() {
+                let c = Pos2::new(x0 + i as f32 * 16.0, r.center().y);
+                let hit = ui.interact(Rect::from_center_size(c, Vec2::splat(14.0)), egui::Id::new(("dot", i)), Sense::hover());
+                if on {
+                    ui.painter().circle_filled(c, 4.0, col);
+                } else {
+                    ui.painter().circle_stroke(c, 3.5, (1.0, GREY1));
+                }
+                hit.on_hover_text(RichText::new(tip).size(12.0));
+            }
             // window buttons
             let bw = 40.0;
             let buttons: [(&str, egui::ViewportCommand, bool); 3] = [
