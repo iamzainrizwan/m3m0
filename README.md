@@ -1,4 +1,8 @@
-# m3m0
+<p align="center">
+  <img src="docs/img/logo.svg" width="112" alt="m3m0 logo">
+</p>
+
+<h1 align="center">m3m0</h1>
 
 a native remnote client. remnote's desktop app is electron and it lags, so this is the ui rewritten in rust + egui: all black, blexmono, red accents, keyboard-first.
 
