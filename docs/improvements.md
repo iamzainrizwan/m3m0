@@ -35,6 +35,8 @@ Open:
   bullet instead of making a new one.
 - Bug: moving or typing below the bottom of the notes pane doesn't scroll to
   follow the cursor, so new text ends up off screen.
+- Bug: `enter` at the end of the last ordered item, onto a new bullet outside
+  the card, keeps the new bullet ordered.
 - Bug: mouse clicks can desync the highlight from the perceived cursor.
 - Check: typing LaTeX without the `$` delimiters seems to wipe the
   backslashes.
