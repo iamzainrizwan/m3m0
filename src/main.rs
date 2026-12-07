@@ -20,6 +20,7 @@ mod render;
 mod review;
 mod rich;
 mod theme;
+mod tex;
 mod typing;
 
 use config::Config;
@@ -2296,6 +2297,7 @@ impl eframe::App for App {
         if let Some(Ok(d)) = &mut self.data {
             if d.kb.words_stale {
                 d.kb.words = d.kb.vocab();
+                d.kb.tex = tex::used(&d.kb);
                 d.kb.words_stale = false;
             }
         }

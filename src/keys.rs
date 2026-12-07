@@ -92,6 +92,7 @@ pub const HELP: &[Group] = &[
             ("shift-enter", "newline inside a code block (enter everywhere else)"),
             ("tab / s-tab", "save and indent / outdent, keep editing"),
             ("backspace (empty)", "delete the bullet, edit the one above"),
+            ("\\name inside $..$", "LaTeX commands (yours most used first) · tab/enter pick · then tab jumps to the next {}"),
             ("# / ## / ### space", "at the start of a bullet: it becomes a heading (shown as you type)"),
             ("backspace (heading start)", "a heading turns back into a bullet"),
             ("[[", "reference autocomplete · ctrl-n/p or ↑↓ move · tab/enter pick"),

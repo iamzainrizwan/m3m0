@@ -74,6 +74,8 @@ pub struct Kb {
     pub words: Vec<String>,
     /// staged ops changed the notes since `words` was built
     pub words_stale: bool,
+    /// LaTeX commands used in the notes, most used first (tex.rs autocomplete)
+    pub tex: Vec<(String, u32)>,
 }
 
 /// Consistent in-memory copy of the live DB (WAL included), never writing to it.
@@ -146,8 +148,9 @@ impl Kb {
         }
         drop(st);
         let db_bytes = std::fs::metadata(db).map(|m| m.len()).unwrap_or(0);
-        let mut kb = Kb { q, kids, dirs, cards, db_bytes, card_docs, aliases: alias_rt, words: vec![], words_stale: false };
+        let mut kb = Kb { q, kids, dirs, cards, db_bytes, card_docs, aliases: alias_rt, words: vec![], words_stale: false, tex: vec![] };
         kb.words = kb.vocab();
+        kb.tex = crate::tex::used(&kb);
         Ok(kb)
     }
 

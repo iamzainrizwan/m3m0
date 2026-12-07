@@ -38,6 +38,8 @@ pub struct Editing {
     pub seen: (usize, usize),
     /// a heading's level: its `## ` is kept out of `buf` and the box shows it as a heading
     pub heading: Option<u8>,
+    /// LaTeX snippet tab stops still ahead (tex.rs), as distances from the end of `buf`
+    pub stops: Vec<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -80,7 +82,7 @@ impl Editing {
         let n = text.chars().count();
         let c = caret.min(n.saturating_sub(1));
         let orig = rich::Line { kind: rich::Kind::Plain, front: vec![], back: vec![] };
-        Editing { id: String::new(), buf: text.to_owned(), side: rich::Side::default(), orig, fresh: false, created: false, ac: None, sel: (c, c), push: true, undo: None, slash: None, mode: LineMode::Normal, op: String::new(), list: None, hist: vec![], start: text.to_owned(), seen: (usize::MAX, 0), heading: None }
+        Editing { id: String::new(), buf: text.to_owned(), side: rich::Side::default(), orig, fresh: false, created: false, ac: None, sel: (c, c), push: true, undo: None, slash: None, mode: LineMode::Normal, op: String::new(), list: None, hist: vec![], start: text.to_owned(), seen: (usize::MAX, 0), heading: None, stops: vec![] }
     }
     /// anything here that isn't staged yet: a new bullet, or text changed since editing began
     pub fn unsaved(&self) -> bool {
@@ -170,6 +172,8 @@ pub struct Ac {
     /// word autocomplete (no `[[`): where each item's replacement starts
     /// (a rem name can cover the last few words typed). Empty for `[[`.
     pub starts: Vec<usize>,
+    /// LaTeX autocomplete (`\name` inside `$..$`): each item's body (tex.rs)
+    pub bodies: Vec<String>,
 }
 
 const EDIT_ID: &str = "m3m0-edit";
@@ -254,7 +258,7 @@ impl App {
             _ => (full.clone(), None),
         };
         let at = if at_end { buf.chars().count() } else { 0 };
-        self.editing = Some(Editing { id: id.to_owned(), buf: buf.clone(), side, orig, fresh: true, created, ac: None, sel: (at, at), push: true, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![(buf, at)], start: full, seen: (usize::MAX, 0), heading });
+        self.editing = Some(Editing { id: id.to_owned(), buf: buf.clone(), side, orig, fresh: true, created, ac: None, sel: (at, at), push: true, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![(buf, at)], start: full, seen: (usize::MAX, 0), heading, stops: vec![] });
         self.focus = Focus::Notes;
     }
 
@@ -1148,6 +1152,18 @@ impl App {
                             ac.cur = (ac.cur + ac.items.len() - 1) % ac.items.len();
                             return;
                         }
+                        // LaTeX: tab / enter write the command, caret in its first {}
+                        K::Tab | K::Enter if !ac.bodies.is_empty() => {
+                            let body = ac.bodies[ac.cur].clone();
+                            let (t, caret, stops) = crate::tex::apply(&e.buf, ac.start, ac.end, &body);
+                            e.buf = t;
+                            e.sel = (caret, caret);
+                            e.stops = stops;
+                            e.ac = None;
+                            e.push = true;
+                            e.undo = None;
+                            return;
+                        }
                         // word autocomplete: tab picks (a rem becomes a [[ref]]); enter and
                         // esc keep their usual job
                         K::Tab if !ac.starts.is_empty() => {
@@ -1236,6 +1252,18 @@ impl App {
                 K::Back if self.editing.as_ref().is_some_and(|e| e.buf.is_empty()) => return,
                 _ => {}
             }
+        }
+        // tab after picking a LaTeX command: on to its next {}
+        if let (K::Tab, Some(e)) = (k, &mut self.editing) {
+            let n = e.buf.chars().count();
+            if let Some(d) = (!e.stops.is_empty()).then(|| e.stops.remove(0)).filter(|&d| d <= n) {
+                e.sel = (n - d, n - d);
+                e.push = true;
+                return;
+            }
+        }
+        if let (K::Esc, Some(e)) = (k, &mut self.editing) {
+            e.stops.clear();
         }
         // `#`, `##` or `###` then space at the start: the bullet becomes a heading
         let title = self.editing.as_ref().is_some_and(|e| self.week.as_deref() == Some(e.id.as_str()));
@@ -1577,7 +1605,20 @@ pub fn edit_ui_font(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb, font: FontId) {
             let stale = e.ac.as_ref().is_none_or(|a| a.query != query);
             if stale {
                 let items = complete(kb, &query, &e.id);
-                e.ac = Some(Ac { start, end: caret, query, items, cur: 0, starts: vec![] });
+                e.ac = Some(Ac { start, end: caret, query, items, cur: 0, starts: vec![], bodies: vec![] });
+            } else if let Some(a) = &mut e.ac {
+                a.end = caret;
+            }
+        }
+        // `\name` inside $math$: LaTeX commands
+        None if e.slash.is_none() && typing::protected_at(&e.buf, caret) == Some('$') && crate::tex::typing(&upto).is_some() => {
+            let (start, prefix) = crate::tex::typing(&upto).unwrap_or_default();
+            let key = format!("\u{2}{prefix}");
+            if e.ac.as_ref().is_none_or(|a| a.query != key) {
+                let c = crate::tex::complete(&kb.tex, &prefix, 8);
+                let items = c.iter().map(|(_, b)| (String::new(), b.replace('§', ""))).collect();
+                let bodies = c.into_iter().map(|(_, b)| b).collect();
+                e.ac = Some(Ac { start, end: caret, query: key, items, cur: 0, starts: vec![], bodies });
             } else if let Some(a) = &mut e.ac {
                 a.end = caret;
             }
@@ -1588,7 +1629,7 @@ pub fn edit_ui_font(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb, font: FontId) {
             if e.ac.as_ref().is_none_or(|a| a.query != key) {
                 let code = typing::protected_at(&e.buf, caret) == Some('`');
                 let (items, starts) = complete_words(kb, &upto, &e.id, code);
-                e.ac = Some(Ac { start: 0, end: caret, query: key, items, cur: 0, starts });
+                e.ac = Some(Ac { start: 0, end: caret, query: key, items, cur: 0, starts, bodies: vec![] });
             } else if let Some(a) = &mut e.ac {
                 a.end = caret;
             }
@@ -1618,7 +1659,11 @@ pub fn edit_ui_font(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb, font: FontId) {
                             ui.painter().rect_filled(Rect::from_min_size(r.response.rect.min, Vec2::new(2.0, r.response.rect.height())), 0.0, RED_CURSOR);
                         }
                     }
-                    let hint = if a.starts.is_empty() { "tab/enter pick · ctrl-n/p move · esc close" } else { "tab pick · ctrl-n/p move · keep typing to ignore" };
+                    let hint = match (a.bodies.is_empty(), a.starts.is_empty()) {
+                        (false, _) => "tab/enter pick (then tab: next {}) · ctrl-n/p move · esc close",
+                        (true, true) => "tab/enter pick · ctrl-n/p move · esc close",
+                        (true, false) => "tab pick · ctrl-n/p move · keep typing to ignore",
+                    };
                     ui.label(RichText::new(hint).size(11.0).color(COMMENT));
                 });
             });
@@ -1837,7 +1882,7 @@ mod tests {
 
     fn ed(buf: &str, start: &str, created: bool) -> Editing {
         let orig = rich::Line { kind: rich::Kind::Plain, front: vec![], back: vec![] };
-        Editing { id: "x".into(), buf: buf.into(), side: rich::Side::default(), orig, fresh: false, created, ac: None, sel: (0, 0), push: false, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![], start: start.into(), seen: (usize::MAX, 0), heading: None }
+        Editing { id: "x".into(), buf: buf.into(), side: rich::Side::default(), orig, fresh: false, created, ac: None, sel: (0, 0), push: false, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![], start: start.into(), seen: (usize::MAX, 0), heading: None, stops: vec![] }
     }
 
     #[test]
