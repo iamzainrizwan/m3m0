@@ -19,3 +19,9 @@ Open:
   API.
 - Ordered `>>>` cards: `1. ` at the start of an item numbers the card;
   RemNote's `>>1.` syntax isn't added.
+- `enter` on the last bullet of a page inserts a new bullet below it.
+- Markdown headings (files pane) get spacing above and below.
+- Typing `# ` at the start of a rem makes it a heading: the bullet goes and
+  the heading formatting shows live. `backspace` on an empty heading turns
+  it back into a plain bullet.
+- `ctrl-tab` swaps between windows.
