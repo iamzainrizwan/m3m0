@@ -2137,7 +2137,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             (Some("q" | "quit"), _) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            (Some("wq" | "x"), _) => {
+            (Some("wq" | "x" | "wq!" | "x!"), _) => {
                 self.quit_after_commit = true;
                 self.deferred.push(Deferred::Commit);
             }

@@ -229,7 +229,7 @@ pub const HELP: &[Group] = &[
         title: "commands (:)",
         keys: &[
             (":q", "quit (refuses while anything is uncommitted, so does the window's ×; logout asks too)"),
-            (":wq / :x", "commit, then quit"),
+            (":wq / :x", "commit, then quit (:wq! too)"),
             (":q!", "quit and drop staged changes"),
             (":w  :w!  :log  :e!", "see commit"),
             (":db", "pick which RemNote database to read"),
