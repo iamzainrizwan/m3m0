@@ -35,6 +35,7 @@ Open:
 - Status dots: some way to tell what each one means (e.g. hover tooltip);
   make them square.
 - LaTeX autocomplete like his nvim setup.
+- Autocomplete inside code blocks too.
 - Bug: `enter` at the end of a bullet sometimes inserts a newline inside the
   bullet instead of making a new one.
 - Bug: moving or typing below the bottom of the notes pane doesn't scroll to
