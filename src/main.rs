@@ -143,8 +143,9 @@ enum Overlay {
     Diff { scroll: usize, quit: bool },
     Log { entries: Vec<commit::Entry>, cur: usize },
     Link(cards::LinkPick),
-    /// list of the week's PDFs (o in the pdf panel, :pdf)
-    Pdfs { cur: usize },
+    /// list of the week's files (o in the files pane, :pdf); `q`: the fuzzy
+    /// filter (`/` or `i`), `typing` while it takes keys. `cur` indexes the filtered list.
+    Pdfs { cur: usize, q: String, typing: bool },
     /// gb: rems referencing the cursor bullet, then the page
     /// (id, text, page name, references the page rather than the bullet)
     Back { items: Vec<(String, String, String, bool)>, cur: usize, what: String },
@@ -1507,7 +1508,7 @@ impl App {
             (_, K::Ch('-')) => self.pdfs.zoom = (self.pdfs.zoom / 1.15).max(0.4),
             (_, K::Ch('=')) => self.pdfs.zoom = 1.0,
             (_, K::Ch('h') | K::Left) => self.focus = Focus::Notes,
-            (_, K::Ch('o') | K::Enter) => self.overlay = Overlay::Pdfs { cur: self.pdfs.cur },
+            (_, K::Ch('o') | K::Enter) => self.overlay = Overlay::Pdfs { cur: self.pdfs.cur, q: String::new(), typing: false },
             (_, K::Ch('<')) => self.cfg.pdf_w = (self.cfg.pdf_w + 40.0 * n as f32).min(1400.0),
             (_, K::Ch('>')) => self.cfg.pdf_w = (self.cfg.pdf_w - 40.0 * n as f32).max(280.0),
             _ => return false,
@@ -1860,13 +1861,33 @@ impl App {
                 K::Esc | K::Ch('q') => self.overlay = Overlay::None,
                 _ => {}
             },
-            Overlay::Pdfs { cur } => match k {
-                K::Ch('j') | K::Down | K::Ctrl('n') => *cur = (*cur + 1).min(self.pdfs.files.len().saturating_sub(1)),
+            Overlay::Pdfs { cur, q, typing } => {
+                let shown = file_matches(&self.pdfs.files, q);
+                let n = shown.len();
+                match k {
+                // typing the filter: letters go in, enter opens the top / picked match
+                K::Ch(c) if *typing => {
+                    q.push(c);
+                    *cur = 0;
+                }
+                K::Back if *typing => {
+                    if q.pop().is_none() {
+                        *typing = false;
+                    }
+                    *cur = 0;
+                }
+                K::Esc if *typing => *typing = false,
+                K::Esc if !q.is_empty() => {
+                    q.clear();
+                    *cur = 0;
+                }
+                K::Ch('/' | 'i') => *typing = true,
+                K::Ch('j') | K::Down | K::Ctrl('n') => *cur = (*cur + 1).min(n.saturating_sub(1)),
                 K::Ch('k') | K::Up | K::Ctrl('p') => *cur = cur.saturating_sub(1),
                 K::Ch('g') => *cur = 0,
-                K::Ch('G') => *cur = self.pdfs.files.len().saturating_sub(1),
+                K::Ch('G') => *cur = n.saturating_sub(1),
                 K::Enter | K::Ch('l') => {
-                    let c = *cur;
+                    let c = shown.get(*cur).copied().unwrap_or(usize::MAX);
                     self.overlay = Overlay::None;
                     if c < self.pdfs.files.len() {
                         self.pdfs.cur = c;
@@ -1878,7 +1899,8 @@ impl App {
                 }
                 K::Esc | K::Ch('q') | K::Ch('o') => self.overlay = Overlay::None,
                 _ => {}
-            },
+                }
+            }
             Overlay::Back { items, cur, .. } => match k {
                 K::Ch('j') | K::Down | K::Ctrl('n') => *cur = (*cur + 1).min(items.len().saturating_sub(1)),
                 K::Ch('k') | K::Up | K::Ctrl('p') => *cur = cur.saturating_sub(1),
@@ -2254,7 +2276,7 @@ impl App {
                 self.cfg.chat_open = false;
                 self.cfg.pdf_open = true;
                 self.focus = Focus::Pdf;
-                self.overlay = Overlay::Pdfs { cur: self.pdfs.cur };
+                self.overlay = Overlay::Pdfs { cur: self.pdfs.cur, q: String::new(), typing: false };
             }
             (Some("remnote"), arg) => {
                 let restart = arg == Some("restart");
@@ -3633,21 +3655,35 @@ impl App {
                     ui.label(RichText::new("j/k move · enter go there (ctrl-o back) · esc close").color(COMMENT).size(12.0));
                 });
             }
-            Overlay::Pdfs { cur } => {
+            Overlay::Pdfs { cur, q, typing } => {
                 let cur = *cur;
-                let files = self.pdfs.files.clone();
+                let (q, typing) = (q.clone(), *typing);
+                let all = self.pdfs.files.clone();
+                let shown = file_matches(&all, &q);
                 let n_week = self.pdfs.n_week;
                 let open = self.pdfs.cur;
                 let root = pdf::uni_dir();
-                let h = (screen.height() - 80.0).min(120.0 + files.len() as f32 * 26.0 + 60.0);
+                let h = (screen.height() - 80.0).min(150.0 + shown.len().max(4) as f32 * 26.0 + 60.0);
                 modal(ctx, "files for this week", screen, Vec2::new(820.0, h), |ui| {
-                    if files.is_empty() {
+                    if all.is_empty() {
                         ui.label(RichText::new("no files found: open a week (anything under a week-NN folder or named week-NN in uni-git/<module>)").color(COMMENT));
+                    }
+                    if typing || !q.is_empty() {
+                        ui.horizontal(|ui| {
+                            let t = ui.label(RichText::new(format!("/ {q}")).color(FG_BRIGHT).size(14.0));
+                            if typing {
+                                ui.painter().rect_filled(Rect::from_min_size(t.rect.right_top() + Vec2::new(2.0, 2.0), Vec2::new(8.0, t.rect.height() - 4.0)), 0.0, RED_CURSOR);
+                            }
+                            ui.add_space(14.0);
+                            ui.label(RichText::new(format!("{} of {}", shown.len(), all.len())).color(COMMENT).size(12.0));
+                        });
+                        ui.add_space(6.0);
                     }
                     egui::ScrollArea::vertical().max_height(h - 110.0).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        for (i, f) in files.iter().enumerate() {
-                            if i == 0 || i == n_week {
+                        for (row_i, &i) in shown.iter().enumerate() {
+                            let f = &all[i];
+                            if q.is_empty() && (i == 0 || i == n_week) {
                                 ui.add_space(if i == 0 { 0.0 } else { 10.0 });
                                 ui.label(RichText::new(if i < n_week { "this week" } else { "module-wide pdfs" }).color(RED).family(bold()).size(13.0));
                                 ui.add_space(3.0);
@@ -3655,7 +3691,7 @@ impl App {
                             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                             let rel = f.parent().and_then(|p| p.strip_prefix(&root).ok()).map(|p| p.display().to_string()).unwrap_or_default();
                             // fixed columns: kind tag · name · folder
-                            let r = row(ui, ("pdfpick", i), i == cur, true, 0.0, |ui| {
+                            let r = row(ui, ("pdfpick", i), row_i == cur, true, 0.0, |ui| {
                                 let col = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
                                     ui.allocate_ui_with_layout(Vec2::new(w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                         ui.set_width(w);
@@ -3666,17 +3702,20 @@ impl App {
                                     ui.label(RichText::new(files::icon(files::kind(f))).color(if i == open { RED_BRIGHT } else { COMMENT }).size(12.0));
                                 });
                                 col(ui, 330.0, &mut |ui| {
-                                    ui.add(egui::Label::new(RichText::new(&name).color(if i == cur { FG_BRIGHT } else { FG }).size(13.5)).truncate());
+                                    ui.add(egui::Label::new(RichText::new(&name).color(if row_i == cur { FG_BRIGHT } else { FG }).size(13.5)).truncate());
                                 });
-                                ui.add(egui::Label::new(RichText::new(&rel).color(COMMENT).size(11.5)).truncate());
+                                let w = ui.available_width();
+                                col(ui, w, &mut |ui| {
+                                    ui.add(egui::Label::new(RichText::new(&rel).color(COMMENT).size(11.5)).truncate());
+                                });
                             });
-                            if i == cur {
+                            if row_i == cur {
                                 r.scroll_to_me(None);
                             }
                         }
                     });
                     ui.add_space(8.0);
-                    ui.label(RichText::new("j/k move · enter open · esc close · ] / [ in the panel step through these in order").color(COMMENT).size(12.0));
+                    ui.label(RichText::new(if typing { "type to filter · ctrl-n/p move · enter open · esc stop typing" } else { "j/k move · / or i filter · enter open · esc close · ] / [ in the panel step through these in order" }).color(COMMENT).size(12.0));
                 });
             }
             Overlay::Find { q, items, cur, .. } => {
@@ -4380,6 +4419,38 @@ fn answer(ui: &mut egui::Ui, kb: &Kb, math: &mut math::Math, text: &str) {
 
 /// "1 change", "3 changes"
 /// "3." for the third numbered item among its siblings.
+/// Indexes of `files` matching the fuzzy filter `q`, best first: the name
+/// containing it, then the path, then its letters in order in the name. An
+/// empty filter keeps the list as it is.
+fn file_matches(files: &[std::path::PathBuf], q: &str) -> Vec<usize> {
+    if q.is_empty() {
+        return (0..files.len()).collect();
+    }
+    let ql = q.to_lowercase();
+    let subseq = |s: &str| {
+        let mut it = s.chars();
+        ql.chars().filter(|c| !c.is_whitespace()).all(|c| it.any(|x| x == c))
+    };
+    let root = pdf::uni_dir();
+    let mut hits: Vec<(u8, usize)> = vec![];
+    for (i, f) in files.iter().enumerate() {
+        let name = f.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let path = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().to_lowercase();
+        let rank = if name.contains(&ql) {
+            0
+        } else if path.contains(&ql) {
+            1
+        } else if subseq(&name) {
+            2
+        } else {
+            continue;
+        };
+        hits.push((rank, i));
+    }
+    hits.sort();
+    hits.into_iter().map(|h| h.1).collect()
+}
+
 fn list_number(kb: &Kb, id: &str) -> Option<&'static str> {
     static NUMS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     let p = kb.q.get(id)?.get("parent")?.as_str()?;

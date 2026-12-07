@@ -165,6 +165,7 @@ pub const HELP: &[Group] = &[
             ("quiz: j / k", "next / previous question"),
             ("pdf: j / k", "scroll"),
             ("o / enter", "list every file for this week and pick one (also :pdf)"),
+            ("o then / or i", "fuzzy-filter that list by name · enter opens the top match"),
             ("] / [", "next / previous file in that list"),
             ("a", "quiz: show / hide answers and explanations"),
             ("f", "follow a link: hint letters appear on each link, type one"),
