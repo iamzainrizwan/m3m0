@@ -36,3 +36,5 @@ Open:
 - Bug: mouse clicks can desync the highlight from the perceived cursor.
 - Check: typing LaTeX without the `$` delimiters seems to wipe the
   backslashes.
+- Feature: opt-in Claude lint step on `:w`. Before committing, Claude adds
+  links and references and fixes typos, formatting etc. in the staged rems.
