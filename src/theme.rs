@@ -37,6 +37,14 @@ pub fn install(ctx: &egui::Context) {
         let p = fonts.families[&FontFamily::Proportional].clone();
         fonts.families.insert(FontFamily::Name("bold".into()), p);
     }
+    // titles and headings: M3M0_DISPLAYFONT (a dot-matrix face, being tried
+    // out) in front of the bold face; without it they're just bold
+    let mut display = fonts.families[&FontFamily::Name("bold".into())].clone();
+    if let Some(bytes) = std::env::var("M3M0_DISPLAYFONT").ok().and_then(|p| std::fs::read(p).ok()) {
+        fonts.font_data.insert("display".into(), FontData::from_owned(bytes).into());
+        display.insert(0, "display".into());
+    }
+    fonts.families.insert(FontFamily::Name("display".into()), display);
     // fallback for symbols BlexMono lacks (⇒, ∀, box drawing...): DejaVu Sans
     for f in ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"] {
         if let Ok(bytes) = std::fs::read(f) {

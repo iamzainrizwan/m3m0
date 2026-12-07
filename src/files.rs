@@ -403,6 +403,26 @@ fn md_spans(s: &str) -> Vec<rich::Span> {
     out
 }
 
+/// Breathing room in rendered markdown: gap after every line, before headings
+/// (h1, h2, h3+) and under them, before a deck's bold section bullets, and a
+/// rule under h1 / h2.
+struct MdSpace {
+    line: f32,
+    above: [f32; 3],
+    below: f32,
+    section: f32,
+    rule: bool,
+}
+
+/// Spacing option, picked with M3M0_MDSPACE (a: tight, b: light, c: airy).
+fn md_space() -> MdSpace {
+    match std::env::var("M3M0_MDSPACE").as_deref() {
+        Ok("a") => MdSpace { line: 0.0, above: [6.0, 6.0, 6.0], below: 0.0, section: 0.0, rule: false },
+        Ok("c") => MdSpace { line: 5.0, above: [28.0, 22.0, 16.0], below: 8.0, section: 16.0, rule: true },
+        _ => MdSpace { line: 2.5, above: [20.0, 16.0, 12.0], below: 5.0, section: 10.0, rule: false },
+    }
+}
+
 /// Markdown, one source line at a time (so the cursor can sit on any of them).
 /// Returns the on-screen rects of links with their targets.
 pub fn markdown(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, src: &str, v: Option<&View>, rects: &mut Vec<(usize, egui::Rect)>) -> Vec<(egui::Rect, String)> {
@@ -411,12 +431,25 @@ pub fn markdown(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, src: &str, v: Optio
         links.extend(v.into_iter().filter_map(|(r, id)| id.strip_prefix("link:").map(|t| (r, t.to_owned()))));
     };
     let size = NOTE_TEXT - 1.0;
+    let sp = md_space();
     let mut code = false;
     for (i, raw) in src.lines().enumerate() {
         let fence = raw.trim_start().starts_with("```");
         let in_code = code || fence;
         if fence {
             code = !code;
+        }
+        // room above headings and a deck's bold section bullets (not the first line)
+        if !in_code && i > 0 {
+            ui.add_space(sp.line);
+            let t = raw.trim_start();
+            let hashes = t.chars().take_while(|c| *c == '#').count();
+            let item = t.strip_prefix("- ").or(t.strip_prefix("* ")).unwrap_or("");
+            if (1..=4).contains(&hashes) && t[hashes..].starts_with(' ') {
+                ui.add_space(sp.above[(hashes - 1).min(2)]);
+            } else if item.starts_with("**") && item.trim_end().ends_with("**") && !item.contains(">>") && !item.contains("::") {
+                ui.add_space(sp.section);
+            }
         }
         file_line(ui, v, i, raw, if in_code { NOTE_TEXT - 2.5 } else { size }, rects, |ui| {
             if fence {
@@ -447,10 +480,16 @@ pub fn markdown(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, src: &str, v: Optio
                     2 => 17.5,
                     _ => 15.5,
                 };
-                ui.add_space(6.0);
                 let l = rich::Line { kind: rich::Kind::Plain, front: md_spans(h), back: vec![] };
                 let r = crate::render::line(ui, kb, math, &l, &crate::render::Style { size: hs, color: FG_BRIGHT, bold: true, bullet: None });
                 keep(r, &mut links);
+                let lvl = t.chars().take_while(|c| *c == '#').count();
+                if sp.rule && lvl <= 2 {
+                    let r = ui.min_rect();
+                    ui.add_space(3.0);
+                    ui.painter().hline(r.left()..=r.right(), r.bottom() + 2.0, (1.0, GREY1));
+                }
+                ui.add_space(sp.below);
                 return;
             }
             if t.starts_with("|") {
