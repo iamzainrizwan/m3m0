@@ -1089,7 +1089,8 @@ impl App {
             self.focus = if self.cfg.pdf_open { Focus::Pdf } else { Focus::Notes };
             return;
         }
-        if self.focus == Focus::Pdf && !matches!(k, K::Tab | K::Ch(':') | K::Ch('?') | K::Ctrl(_)) {
+        // ctrl keys are global (ctrl-h/l, ctrl-j/k...), except the files pane's own ctrl-d / ctrl-u
+        if self.focus == Focus::Pdf && (matches!(k, K::Ctrl('d' | 'u')) || !matches!(k, K::Tab | K::Ch(':') | K::Ch('?') | K::Ctrl(_))) {
             if self.pdf_key(&prefix, k, n) {
                 return;
             }
