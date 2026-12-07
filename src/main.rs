@@ -3251,7 +3251,11 @@ impl App {
                                 let sel = i == self.note_cur && !self.on_title;
                                 let kids = !d.kb.children(Some(id)).is_empty();
                                 let folded = self.folded.contains(id);
-                                let heading = d.kb.heading(id);
+                                // the bullet being typed shows its heading as it will be (`## ` typed)
+                                let heading = match editing.as_ref().filter(|e| &e.id == id) {
+                                    Some(e) => e.heading,
+                                    None => d.kb.heading(id),
+                                };
                                 if heading.is_some() && i > 0 {
                                     ui.add_space(8.0);
                                 }
@@ -3262,11 +3266,18 @@ impl App {
                                 let resp = row_ext(ui, ("n", id), sel, focused, *depth as f32 * 22.0, marked, |ui| {
                                     if let Some(e) = editing.as_mut().filter(|e| &e.id == id) {
                                         // keep the bullet (red) so the line doesn't jump; headings have none
-                                        if heading.is_none() {
-                                            let num = e.list.unwrap_or_else(|| d.kb.is_list_item(id)).then(|| list_number(&d.kb, id)).flatten();
-                                            editor::edit_bullet(ui, num);
+                                        match heading {
+                                            None => {
+                                                let num = e.list.unwrap_or_else(|| d.kb.is_list_item(id)).then(|| list_number(&d.kb, id)).flatten();
+                                                editor::edit_bullet(ui, num);
+                                                editor::edit_ui(ui, e, &d.kb);
+                                            }
+                                            Some(h) => {
+                                                editor::edit_ui_font(ui, e, &d.kb, FontId::new(HEADINGS[h.min(4) as usize], bold()));
+                                                let hr = ui.min_rect();
+                                                ui.painter().rect_filled(Rect::from_min_size(Pos2::new(hr.left() - 12.0, hr.top() + hr.height() * 0.22), Vec2::new(3.0, hr.height() * 0.56)), 0.0, RED);
+                                            }
                                         }
-                                        editor::edit_ui(ui, e, &d.kb);
                                         return;
                                     }
                                     let line = d.kb.line_of(id);

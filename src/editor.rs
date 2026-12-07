@@ -36,6 +36,8 @@ pub struct Editing {
     pub start: String,
     /// (text length, caret) last frame: when either changes, the notes scroll to the caret
     pub seen: (usize, usize),
+    /// a heading's level: its `## ` is kept out of `buf` and the box shows it as a heading
+    pub heading: Option<u8>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -78,11 +80,18 @@ impl Editing {
         let n = text.chars().count();
         let c = caret.min(n.saturating_sub(1));
         let orig = rich::Line { kind: rich::Kind::Plain, front: vec![], back: vec![] };
-        Editing { id: String::new(), buf: text.to_owned(), side: rich::Side::default(), orig, fresh: false, created: false, ac: None, sel: (c, c), push: true, undo: None, slash: None, mode: LineMode::Normal, op: String::new(), list: None, hist: vec![], start: text.to_owned(), seen: (usize::MAX, 0) }
+        Editing { id: String::new(), buf: text.to_owned(), side: rich::Side::default(), orig, fresh: false, created: false, ac: None, sel: (c, c), push: true, undo: None, slash: None, mode: LineMode::Normal, op: String::new(), list: None, hist: vec![], start: text.to_owned(), seen: (usize::MAX, 0), heading: None }
     }
     /// anything here that isn't staged yet: a new bullet, or text changed since editing began
     pub fn unsaved(&self) -> bool {
-        self.created || self.buf != self.start
+        self.created || self.full() != self.start
+    }
+    /// The whole line in deck syntax: `buf` with its heading marker put back.
+    pub fn full(&self) -> String {
+        match self.heading {
+            Some(h) => format!("{} {}", "#".repeat(h as usize), self.buf),
+            None => self.buf.clone(),
+        }
     }
     fn buf(&self) -> typing::Buf {
         typing::Buf { text: self.buf.clone(), anchor: self.sel.0, caret: self.sel.1 }
@@ -235,10 +244,17 @@ impl App {
     pub(super) fn start_edit(&mut self, d: &Loaded, id: &str, at_end: bool, created: bool) {
         let orig = d.kb.line_of(id);
         let mut side = rich::Side::default();
-        let buf = rich::line_to_text(&orig, &|r| d.kb.name(r), &mut side);
+        let full = rich::line_to_text(&orig, &|r| d.kb.name(r), &mut side);
+        // a heading is edited without its `## `: the box shows the heading itself
+        let (buf, heading) = match orig.kind {
+            rich::Kind::Heading(h) => match full.strip_prefix(&format!("{} ", "#".repeat(h as usize))) {
+                Some(rest) => (rest.to_owned(), Some(h)),
+                None => (full.clone(), None),
+            },
+            _ => (full.clone(), None),
+        };
         let at = if at_end { buf.chars().count() } else { 0 };
-        let orig_text = buf.clone();
-        self.editing = Some(Editing { id: id.to_owned(), buf, side, orig, fresh: true, created, ac: None, sel: (at, at), push: true, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![(orig_text.clone(), at)], start: orig_text, seen: (usize::MAX, 0) });
+        self.editing = Some(Editing { id: id.to_owned(), buf: buf.clone(), side, orig, fresh: true, created, ac: None, sel: (at, at), push: true, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![(buf, at)], start: full, seen: (usize::MAX, 0), heading });
         self.focus = Focus::Notes;
     }
 
@@ -259,7 +275,7 @@ impl App {
         let e = self.editing.take()?;
         if let Some(above) = self.insert_from.take() {
             if e.created && !e.buf.trim().is_empty() {
-                self.last_change = Some(Repeat::Insert(above, e.buf.clone()));
+                self.last_change = Some(Repeat::Insert(above, e.full()));
             }
         }
         if e.created && e.buf.trim().is_empty() {
@@ -267,11 +283,11 @@ impl App {
             return None;
         }
         // untouched (the notes cursor passing over): nothing to stage, never re-parse
-        if !e.created && e.buf == e.start && e.list.is_none() {
+        if !e.created && e.full() == e.start && e.list.is_none() {
             return Some(e.id);
         }
         let near = e.id.clone();
-        let line = rich::text_to_line(&e.buf, &|n| d.kb.resolve(n, Some(&near)), &e.side, &mut cloze_id);
+        let line = rich::text_to_line(&e.full(), &|n| d.kb.resolve(n, Some(&near)), &e.side, &mut cloze_id);
         // the page title: weeks and modules are found by name, so check it first
         if self.week.as_deref() == Some(e.id.as_str()) {
             let name = rich::plain(&line.front, &|r| d.kb.name(r));
@@ -807,7 +823,7 @@ impl App {
                 });
             }
             // nothing changed in the bullet: u undoes staged changes (the caller's)
-            ('u', _) if bullets && e.buf == e.start => return false,
+            ('u', _) if bullets && e.full() == e.start => return false,
             ('u', _) => match e.hist.pop() {
                 Some((b, c)) => {
                     e.buf = b;
@@ -1217,6 +1233,27 @@ impl App {
                 K::Tab | K::ShiftTab => return,
                 K::Back if self.editing.as_ref().is_some_and(|e| e.buf.is_empty()) => return,
                 _ => {}
+            }
+        }
+        // `#`, `##` or `###` then space at the start: the bullet becomes a heading
+        let title = self.editing.as_ref().is_some_and(|e| self.week.as_deref() == Some(e.id.as_str()));
+        if let (K::Ch(' '), Some(e), false) = (k, &mut self.editing, title) {
+            let n = e.sel.1;
+            if e.heading.is_none() && e.sel.0 == n && (1..=3).contains(&n) && e.buf.chars().take(n).all(|c| c == '#') && e.buf.chars().nth(n) != Some('#') && !e.buf.starts_with("```") {
+                e.buf = e.buf.chars().skip(n).collect::<String>().trim_start().to_owned();
+                e.heading = Some(n as u8);
+                e.sel = (0, 0);
+                e.push = true;
+                e.undo = None;
+                return;
+            }
+        }
+        // backspace at the start of a heading: back to a plain bullet
+        if let (K::Back, Some(e)) = (k, &mut self.editing) {
+            if e.heading.is_some() && e.sel == (0, 0) {
+                e.heading = None;
+                e.push = true;
+                return;
             }
         }
         if let (K::Ch(' '), Some(e)) = (k, &self.editing) {
@@ -1748,7 +1785,7 @@ mod tests {
 
     fn ed(buf: &str, start: &str, created: bool) -> Editing {
         let orig = rich::Line { kind: rich::Kind::Plain, front: vec![], back: vec![] };
-        Editing { id: "x".into(), buf: buf.into(), side: rich::Side::default(), orig, fresh: false, created, ac: None, sel: (0, 0), push: false, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![], start: start.into(), seen: (usize::MAX, 0) }
+        Editing { id: "x".into(), buf: buf.into(), side: rich::Side::default(), orig, fresh: false, created, ac: None, sel: (0, 0), push: false, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![], start: start.into(), seen: (usize::MAX, 0), heading: None }
     }
 
     #[test]

@@ -91,6 +91,8 @@ pub const HELP: &[Group] = &[
             ("shift-enter", "newline inside a code block (enter everywhere else)"),
             ("tab / s-tab", "save and indent / outdent, keep editing"),
             ("backspace (empty)", "delete the bullet, edit the one above"),
+            ("# / ## / ### space", "at the start of a bullet: it becomes a heading (shown as you type)"),
+            ("backspace (heading start)", "a heading turns back into a bullet"),
             ("[[", "reference autocomplete · ctrl-n/p or ↑↓ move · tab/enter pick"),
             ("(typing a word)", "suggestions: rem names (tab makes a [[ref]], several words work: \"linear prog\") then words from your notes · ctrl-n/p move · tab pick · keep typing to ignore"),
             ("/ (after a space)", "commands: /h2 /ref /cloze /code /math /mcq /multi ... · tab/enter pick"),
