@@ -73,7 +73,7 @@ pub const HELP: &[Group] = &[
             ("o / O", "new bullet below / above (below = first child if open, or under >>> / >>A) / a heading; on the title: first bullet)"),
             ("dd", "delete bullet and everything under it"),
             ("J", "join the next bullet onto this one (its children come too)"),
-            ("yy / p / P", "yank bullet (and children) · paste below / above (dd cuts); after a charwise yank p pastes text"),
+            ("yy / p / P", "yank bullet (and children; also to the clipboard as plain text, tab-indented) · paste below / above (dd cuts); after a charwise yank p pastes text"),
             ("V", "select bullets: j/k extend · d delete · y yank · > < indent · esc"),
             (".", "repeat the last change (dd, >>, J, p, alt-hjkl, o + its text)"),
             (">> / <<", "indent / outdent (3>> works)"),

@@ -566,6 +566,7 @@ impl App {
             }
             (_, K::Ch('y')) => {
                 let c = clip(&d.kb, &tops);
+                self.clipboard = Some(clip_text(&d.kb, &tops));
                 self.flash_rows(tops.iter().flat_map(|t| edit::subtree(&d.kb, t)));
                 self.msg = Some(format!("yanked {}", plural(c.len(), "bullet")));
                 self.reg = Some(Reg::Bullets(c));
@@ -1020,7 +1021,8 @@ impl App {
             ("y", K::Ch('y')) => {
                 if let Some(c) = cur {
                     self.flash_rows(edit::subtree(&d.kb, &c));
-                    let clip = clip(&d.kb, &[c]);
+                    let clip = clip(&d.kb, std::slice::from_ref(&c));
+                    self.clipboard = Some(clip_text(&d.kb, std::slice::from_ref(&c)));
                     self.msg = Some(format!("yanked {}", plural(clip.len(), "bullet")));
                     self.reg = Some(Reg::Bullets(clip));
                 }
@@ -1724,6 +1726,54 @@ fn clip(kb: &Kb, ids: &[String]) -> Vec<(String, Option<String>, LineJson)> {
         }
     }
     out
+}
+
+/// Bullets `ids` with their children as plain text for the system clipboard:
+/// one line each, children indented with tabs, maths as `$..$`, refs by name,
+/// card markers kept, numbered items numbered.
+pub fn clip_text(kb: &Kb, ids: &[String]) -> String {
+    fn spans(kb: &Kb, sp: &[rich::Span]) -> String {
+        sp.iter()
+            .map(|s| match s {
+                rich::Span::Latex { tex, .. } => format!("${tex}$"),
+                _ => rich::plain(std::slice::from_ref(s), &|r| kb.name(r)),
+            })
+            .collect()
+    }
+    fn walk(kb: &Kb, id: &str, depth: usize, out: &mut Vec<String>) {
+        let l = kb.line_of(id);
+        let marker = match l.kind {
+            rich::Kind::Concept => Some("::"),
+            rich::Kind::Descriptor => Some(";;"),
+            rich::Kind::Basic => Some(">>"),
+            rich::Kind::Both => Some("<>"),
+            rich::Kind::MultiLine => Some(">>>"),
+            rich::Kind::Mcq => Some(">>A)"),
+            _ => None,
+        };
+        let mut t = spans(kb, &l.front);
+        if let Some(m) = marker {
+            t = format!("{t} {m} {}", spans(kb, &l.back)).trim_end().to_owned();
+        }
+        let num = if kb.is_list_item(id) {
+            let p = kb.q.get(id).and_then(|x| x.get("parent")).and_then(|p| p.as_str()).unwrap_or_default();
+            let n = kb.children(Some(p)).iter().take_while(|k| *k != id).filter(|k| kb.is_list_item(k)).count();
+            format!("{}. ", n + 1)
+        } else {
+            String::new()
+        };
+        // a code block's own newlines stay, indented with it
+        let pad = "\t".repeat(depth);
+        out.push(format!("{pad}{num}{}", t.replace('\n', &format!("\n{pad}"))));
+        for k in kb.children(Some(id)).to_vec() {
+            walk(kb, &k, depth + 1, out);
+        }
+    }
+    let mut out = vec![];
+    for id in ids {
+        walk(kb, id, 0, &mut out);
+    }
+    out.join("\n")
 }
 
 /// Bullets whose new bullet (enter at the end, `o`) goes in as their first
