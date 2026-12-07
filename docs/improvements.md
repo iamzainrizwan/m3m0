@@ -21,6 +21,8 @@ Open:
   RemNote's `>>1.` syntax isn't added.
 - `enter` on the last bullet of a page inserts a new bullet below it.
 - Markdown headings (files pane) get spacing above and below.
+- Better way to open an arbitrary file: maybe `o` in the files pane opens a
+  fuzzy (fzf-style) file finder.
 - Files pane in general: flashcard decks and `.md` files are cramped and hard
   to scan; needs more breathing room.
 - Typing `# ` at the start of a rem makes it a heading: the bullet goes and
