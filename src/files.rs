@@ -67,8 +67,25 @@ impl View<'_> {
     }
 }
 
-/// A source line as typed (the cursor line): monospace, wrapped, with the
-/// VISUAL range shaded and a block cursor on `col`.
+/// The cursor line's band and left edge, the same as the notes cursor row:
+/// bright with a red edge when the pane is focused, dim with a grey one when not.
+pub fn cursor_band(p: &egui::Painter, r: egui::Rect, focused: bool) {
+    p.add(band_shape(r, focused));
+}
+
+fn band_shape(r: egui::Rect, focused: bool) -> egui::Shape {
+    let band = egui::Rect::from_min_max(egui::pos2(r.left() - 6.0, r.top() - 3.0), egui::pos2(r.right(), r.bottom() + 3.0));
+    let edge = egui::Rect::from_min_size(band.min, Vec2::new(2.0, band.height()));
+    egui::Shape::Vec(vec![
+        egui::Shape::rect_filled(band, 0.0, if focused { SELECTION } else { BG_ALT }),
+        egui::Shape::rect_filled(edge, 0.0, if focused { RED_CURSOR } else { GREY1 }),
+    ])
+}
+
+/// A source line as typed (the cursor line): monospace, wrapped, on the
+/// cursor band, with the VISUAL range shaded and a block cursor on `col`
+/// (hollow when the pane isn't focused, so the one solid cursor on screen is
+/// always where keys go).
 pub fn raw_line(ui: &mut egui::Ui, text: &str, size: f32, col: usize, range: Option<(usize, usize)>, focused: bool) -> egui::Rect {
     use egui::text::CCursor;
     let font = egui::FontId::monospace(size);
@@ -77,6 +94,7 @@ pub fn raw_line(ui: &mut egui::Ui, text: &str, size: f32, col: usize, range: Opt
     let h = galley.size().y.max(ui.fonts(|f| f.row_height(&font)));
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), egui::Sense::hover());
     let p = ui.painter();
+    cursor_band(p, rect, focused);
     let at = |i: usize| galley.pos_from_ccursor(CCursor::new(i)).translate(rect.min.to_vec2());
     let n = text.chars().count();
     let cell = |i: usize| {
@@ -91,8 +109,11 @@ pub fn raw_line(ui: &mut egui::Ui, text: &str, size: f32, col: usize, range: Opt
         }
     }
     p.galley(rect.min, galley.clone(), FG_BRIGHT);
-    if range.is_none() || focused {
-        p.rect_filled(cell(col.min(n.saturating_sub(1))), 0.0, RED_CURSOR.gamma_multiply(if focused { 0.55 } else { 0.25 }));
+    let c = cell(col.min(n.saturating_sub(1)));
+    if focused {
+        p.rect_filled(c, 0.0, RED_CURSOR.gamma_multiply(0.55));
+    } else if range.is_none() {
+        p.rect_stroke(c.shrink(0.5), 0.0, (1.0, RED_CURSOR.gamma_multiply(0.8)), egui::StrokeKind::Inside);
     }
     rect
 }
@@ -279,6 +300,7 @@ pub fn quiz(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, path: &Path, src: &str,
     ui.label(RichText::new(if show_answers { "a hides answers" } else { "a shows answers" }).color(RED).size(12.0));
     ui.add_space(10.0);
     for (qi, q) in v["questions"].as_array().into_iter().flatten().enumerate() {
+        let bg = ui.painter().add(egui::Shape::Noop);
         let r = ui.scope(|ui| {
         let qid = q["id"].as_str().unwrap_or("");
         let flags: Vec<&str> = q["flags"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).collect();
@@ -351,11 +373,9 @@ pub fn quiz(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, path: &Path, src: &str,
         })
         .response
         .rect;
-        // the cursor question: a red bar down its left edge
-        if let Some((c, focused)) = cur.filter(|c| c.0 == qi) {
-            let bar = egui::Rect::from_min_size(egui::pos2(r.left() - 7.0, r.top()), Vec2::new(3.0, r.height()));
-            ui.painter().rect_filled(bar, 0.0, if focused { RED_CURSOR } else { GREY1 });
-            let _ = c;
+        // the cursor question: the cursor band behind it
+        if let Some((_, focused)) = cur.filter(|c| c.0 == qi) {
+            ui.painter().set(bg, band_shape(r, focused));
         }
         rects.push((qi, r));
         ui.add_space(14.0);
