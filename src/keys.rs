@@ -16,6 +16,7 @@ pub const HELP: &[Group] = &[
             ("/", "search: notes page or graph · n / N next / previous"),
             ("ctrl-t", "find any week or rem by name and jump to it"),
             ("tab / s-tab", "cycle focus: tree → notes → pdf"),
+            ("ctrl-tab / ctrl-s-tab", "cycle focus from anywhere, insert mode too"),
             ("ctrl-h / ctrl-l", "focus tree / notes"),
             ("ctrl-b", "show / hide the sidebar"),
             ("ctrl-p", "show / hide the week's files pane (pdfs, quiz, notes...)"),

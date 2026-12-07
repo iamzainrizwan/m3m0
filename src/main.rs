@@ -1276,6 +1276,20 @@ impl App {
         };
     }
 
+    /// `toggle_focus` backwards: the pane whose next is the current one.
+    fn focus_back(&mut self) {
+        let start = self.focus;
+        let mut prev = start;
+        for _ in 0..4 {
+            self.toggle_focus();
+            if self.focus == start {
+                break;
+            }
+            prev = self.focus;
+        }
+        self.focus = prev;
+    }
+
     /// Jump to the next (dir 1) / previous (-1) bullet on the page containing the last search.
     fn search_notes(&mut self, dir: isize) {
         let (Some(q), Some(Ok(d)), Some(w)) = (self.last_search.clone(), &self.data, self.week.clone()) else { return };
@@ -2319,6 +2333,26 @@ impl eframe::App for App {
             self.cfg.zoom = Some(z);
         }
 
+        // ctrl-tab / ctrl-shift-tab: cycle panes from anywhere, insert mode included
+        // (tab itself indents while typing)
+        if self.boot.finished && matches!(self.overlay, Overlay::None) {
+            // shift first: a plain ctrl pattern would match ctrl-shift too
+            let (back, fwd) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Tab), i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab)));
+            if fwd || back {
+                if let Some(e) = self.editing.as_mut().filter(|e| e.mode == editor::LineMode::Insert) {
+                    // like esc: the bullet is staged once the cursor leaves the notes
+                    e.mode = editor::LineMode::Normal;
+                    e.slash = None;
+                    e.ac = None;
+                    e.undo = None;
+                }
+                if fwd {
+                    self.toggle_focus();
+                } else {
+                    self.focus_back();
+                }
+            }
+        }
         if self.boot.finished {
             let mut ks = if self.focus == Focus::Chat && self.cfg.chat_open && matches!(self.overlay, Overlay::None) {
                 self.chat_keys(ctx)
