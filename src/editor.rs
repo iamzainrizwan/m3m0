@@ -1582,11 +1582,12 @@ pub fn edit_ui_font(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb, font: FontId) {
                 a.end = caret;
             }
         }
-        // no [[: complete the word being typed (outside `code` / $math$ and the / menu)
-        None if e.slash.is_none() && typing::protected_at(&e.buf, caret).is_none() => {
+        // no [[: complete the word being typed (in `code` and code blocks too; not in $math$ or the / menu)
+        None if e.slash.is_none() && typing::protected_at(&e.buf, caret) != Some('$') => {
             let key = format!("\u{1}{}", tail_words(&upto));
             if e.ac.as_ref().is_none_or(|a| a.query != key) {
-                let (items, starts) = complete_words(kb, &upto, &e.id);
+                let code = typing::protected_at(&e.buf, caret) == Some('`');
+                let (items, starts) = complete_words(kb, &upto, &e.id, code);
                 e.ac = Some(Ac { start: 0, end: caret, query: key, items, cur: 0, starts });
             } else if let Some(a) = &mut e.ac {
                 a.end = caret;
@@ -1654,7 +1655,7 @@ fn tail_words(upto: &str) -> String {
 /// Word autocomplete for the text before the caret: rem names that start with
 /// the last 1-4 words (picked as a [[ref]]), then words used at least twice in
 /// the notes that start with the last word; six at most. Returns (items, where each replacement starts).
-pub fn complete_words(kb: &Kb, upto: &str, near: &str) -> (Vec<(String, String)>, Vec<usize>) {
+pub fn complete_words(kb: &Kb, upto: &str, near: &str, code: bool) -> (Vec<(String, String)>, Vec<usize>) {
     let tail = tail_words(upto);
     let n = upto.chars().count();
     let words: Vec<&str> = tail.split(' ').collect();
@@ -1671,7 +1672,8 @@ pub fn complete_words(kb: &Kb, upto: &str, near: &str) -> (Vec<(String, String)>
     let module = kb.module_of(near);
     // (longest phrase first, other module, length, name, id, start)
     let mut rems: Vec<(std::cmp::Reverse<usize>, bool, usize, String, String, usize)> = vec![];
-    for id in kb.q.keys() {
+    // in code a [[ref]] would only be literal text: words only
+    for id in kb.q.keys().filter(|_| !code) {
         let name = kb.name(id);
         let len = name.chars().count();
         if len > 50 || len < 3 || name.contains(['\n', '[', ']', '$', '`']) || name.split(' ').count() > 6 || id == near || kb.is_hidden(id) {
