@@ -2704,11 +2704,19 @@ impl App {
             let x0 = r.right() - 40.0 * 3.0 - 34.0;
             for (i, (on, col, tip)) in dots.into_iter().enumerate() {
                 let c = Pos2::new(x0 + i as f32 * 16.0, r.center().y);
-                let hit = ui.interact(Rect::from_center_size(c, Vec2::splat(14.0)), egui::Id::new(("dot", i)), Sense::hover());
+                // clickable, so it sits above the bar's drag area and gets the hover
+                let hit = ui.interact(Rect::from_center_size(c, Vec2::new(16.0, BAR_H)), egui::Id::new(("dot", i)), Sense::click());
+                let sq = Rect::from_center_size(c, Vec2::splat(8.0));
                 if on {
-                    ui.painter().circle_filled(c, 4.0, col);
+                    ui.painter().rect_filled(sq, 0.0, col);
                 } else {
-                    ui.painter().circle_stroke(c, 3.5, (1.0, GREY1));
+                    ui.painter().rect_stroke(sq, 0.0, (1.0, GREY1), egui::StrokeKind::Inside);
+                }
+                if hit.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if hit.clicked() && i == 1 && !self.changes.ops.is_empty() {
+                    self.overlay = Overlay::Diff { scroll: 0, quit: false };
                 }
                 hit.on_hover_text(RichText::new(tip).size(12.0));
             }

@@ -27,6 +27,7 @@ pub const HELP: &[Group] = &[
             ("ctrl-o", "jump back (after gd, a graph or search jump)"),
             ("ctrl + / ctrl - / ctrl 0", "zoom in / out / reset (saved)"),
             ("esc", "close overlay · leave insert · leave graph or cards"),
+            ("(titlebar squares)", "left: remnote connected (filled) or not (hollow) · right, red: edits staged, waiting for :w (click: :diff) · hover either for details"),
         ],
     },
     Group {
