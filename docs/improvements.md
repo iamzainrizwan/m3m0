@@ -46,3 +46,4 @@ Open:
   backslashes.
 - Feature: opt-in Claude lint step on `:w`. Before committing, Claude adds
   links and references and fixes typos, formatting etc. in the staged rems.
+- Redesign: dot matrix font.
