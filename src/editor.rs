@@ -492,6 +492,46 @@ impl App {
         self.cursor_to(d, &cur);
     }
 
+    /// Markdown lines (files pane `i`) into the notes below the cursor bullet:
+    /// list nesting kept, headings as headings with what follows nested under
+    /// them, code fences as one code block; markup (`**`, `$`, `` ` ``) is
+    /// already deck syntax.
+    pub(super) fn insert_md(&mut self, d: &mut Loaded, text: &str) {
+        if self.week.is_none() {
+            self.msg = Some("open a page first".into());
+            return;
+        }
+        let items = md_items(text);
+        if items.is_empty() {
+            self.msg = Some("nothing to insert (blank lines)".into());
+            return;
+        }
+        let near = self.week.clone().unwrap_or_default();
+        let side = rich::Side::default();
+        // (fake id, parent's fake id, line): paste maps them to new rems
+        let mut reg = vec![];
+        let mut stack: Vec<(usize, String)> = vec![];
+        for (i, (depth, t)) in items.iter().enumerate() {
+            while stack.last().is_some_and(|s| s.0 >= *depth) {
+                stack.pop();
+            }
+            let id = format!("md{i}");
+            let l = rich::text_to_line(t, &|n| d.kb.resolve(n, Some(&near)), &side, &mut cloze_id);
+            reg.push((id.clone(), stack.last().map(|s| s.1.clone()), LineJson::of(&l)));
+            stack.push((*depth, id));
+        }
+        let n = reg.len();
+        let rows = note_rows(&d.kb, &near, &self.folded);
+        let cur = (!self.on_title).then(|| rows.get(self.note_cur).map(|r| r.0.clone())).flatten();
+        // save the bullet being typed / sat on first, so the paste lands next to it
+        let editing = self.editing.as_ref().map(|e| e.id.clone());
+        if editing.is_some() {
+            self.finish_edit(d);
+        }
+        self.paste(d, cur.as_deref(), false, &Reg::Bullets(reg));
+        self.msg = Some(format!("inserted {n} {} from the file (u to undo)", plural(n, "bullet")));
+    }
+
     /// Paste a register below (or above) the cursor bullet, as its sibling.
     fn paste(&mut self, d: &mut Loaded, cur: Option<&str>, above: bool, r: &Reg) {
         let Some(page) = self.week.clone() else { return };
@@ -1775,6 +1815,76 @@ fn clip(kb: &Kb, ids: &[String]) -> Vec<(String, Option<String>, LineJson)> {
     out
 }
 
+/// Markdown lines as (depth, deck text): list items by indent, headings at
+/// their level with what follows one deeper, ``` fences as one code block.
+pub fn md_items(text: &str) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = vec![];
+    // indents count from the least indented line (a selection can start deep
+    // in a list); the unit is the smallest step above that (2 or 4 spaces, a tab)
+    let indent = |l: &str| l.chars().take_while(|c| *c == ' ' || *c == '\t').map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>();
+    let inds: Vec<usize> = text.lines().filter(|l| !l.trim().is_empty()).map(indent).collect();
+    let low = inds.iter().copied().min().unwrap_or(0);
+    let unit = inds.iter().map(|i| i - low).filter(|&n| n > 0).min().unwrap_or(2).max(1);
+    let mut base = 0; // depth under the last heading
+    let mut head_levels: Vec<usize> = vec![]; // heading levels open, outermost first
+    let mut fence: Option<(usize, String)> = None;
+    for line in text.lines() {
+        let ind = indent(line).saturating_sub(low);
+        let t = line.trim();
+        if let Some((dep, body)) = &mut fence {
+            if t.starts_with("```") {
+                out.push((*dep, format!("```{}", body.trim_end_matches('\n'))));
+                fence = None;
+            } else {
+                body.push_str(line);
+                body.push('\n');
+            }
+            continue;
+        }
+        if t.starts_with("```") {
+            fence = Some((base + ind / unit, String::new()));
+            continue;
+        }
+        if t.is_empty() || t.chars().all(|c| matches!(c, '-' | '*' | '_' | '=')) {
+            continue;
+        }
+        let hashes = t.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') {
+            while head_levels.last().is_some_and(|&h| h >= hashes) {
+                head_levels.pop();
+            }
+            let dep = head_levels.len();
+            head_levels.push(hashes);
+            out.push((dep, format!("{} {}", "#".repeat(hashes.min(3)), t[hashes..].trim())));
+            base = dep + 1;
+            continue;
+        }
+        // list markers: - * + and 1. / 1)
+        let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+        let body = if let Some(r) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ ")) {
+            r
+        } else if digits > 0 && (t[digits..].starts_with(". ") || t[digits..].starts_with(") ")) {
+            &t[digits + 2..]
+        } else {
+            t
+        };
+        let body = body.strip_prefix("[ ] ").or_else(|| body.strip_prefix("[x] ")).unwrap_or(body);
+        // RemNote-style $$maths$$ (Claude's decks) is $maths$ here
+        out.push((base + ind / unit, body.trim().replace("$$", "$")));
+    }
+    if let Some((dep, body)) = fence {
+        out.push((dep, format!("```{}", body.trim_end_matches('\n'))));
+    }
+    // no jumps of more than one level (a list starting indented, say)
+    for i in 0..out.len() {
+        let max = if i == 0 { 0 } else { out[i - 1].0 + 1 };
+        if out[i].0 > max {
+            out[i].0 = max;
+        }
+    }
+    out
+}
+
 /// Bullets `ids` with their children as plain text for the system clipboard:
 /// one line each, children indented with tabs, maths as `$..$`, refs by name,
 /// card markers kept, numbered items numbered.
@@ -1868,6 +1978,26 @@ fn complete(kb: &Kb, q: &str, near: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn md_lines_to_bullets() {
+        let md = "# Week 8\n\nIntro line\n\n## Defs\n- a **thing**\n  - nested $$x$$\n- b\n1. one\n\n```\nfn x() {}\n```\n---\n";
+        let got = super::md_items(md);
+        let want: Vec<(usize, String)> = vec![
+            (0, "# Week 8".into()),
+            (1, "Intro line".into()),
+            (1, "## Defs".into()),
+            (2, "a **thing**".into()),
+            (3, "nested $x$".into()),
+            (2, "b".into()),
+            (2, "one".into()),
+            (2, "```fn x() {}".into()),
+        ];
+        assert_eq!(got, want);
+        // a selection from deep in a list keeps its own shape
+        let got = super::md_items("    - a\n    - b >>>\n      - c\n    - d");
+        assert_eq!(got, vec![(0, "a".into()), (0, "b >>>".into()), (1, "c".into()), (0, "d".into())]);
+    }
+
     use super::*;
 
     #[test]

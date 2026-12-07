@@ -185,6 +185,8 @@ enum Deferred {
     Review(Option<String>),
     Stage(String),
     Prompt(Prompt, String),
+    /// files pane `i`: markdown lines into the notes below the cursor bullet
+    InsertMd(String),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1558,6 +1560,16 @@ impl App {
                 self.yank(t, "selection");
             }
             ("", K::Ch('y')) => self.pending.push('y'),
+            // i: the selection (or this line) into the notes as bullets, below the notes cursor
+            ("", K::Ch('i')) => {
+                let t = match p.tsel {
+                    Some(s) => cursor::selected(&lines, &Sel { linewise: true, ..s }, &p.tc),
+                    None => lines.get(p.tc.line).cloned().unwrap_or_default(),
+                };
+                p.flash = Some((p.tsel.map(|s| Sel { linewise: true, ..s }).unwrap_or(Sel { line: p.tc.line, col: 0, linewise: true }), p.tc, std::time::Instant::now()));
+                p.tsel = None;
+                self.deferred.push(Deferred::InsertMd(t));
+            }
             (_, K::Ch(c @ ('v' | 'V'))) => {
                 let linewise = c == 'V';
                 p.tsel = match p.tsel {
@@ -2467,6 +2479,12 @@ impl eframe::App for App {
                         } else {
                             self.goto(&d, &id);
                         }
+                        self.data = Some(Ok(d));
+                    }
+                }
+                Deferred::InsertMd(text) => {
+                    if let Some(Ok(mut d)) = self.data.take() {
+                        self.insert_md(&mut d, &text);
                         self.data = Some(Ok(d));
                     }
                 }
