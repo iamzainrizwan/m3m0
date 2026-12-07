@@ -13,7 +13,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 sock="m3m0-preview-$$"
 for attempt in 1 2; do
 env -u DISPLAY -u WAYLAND_DISPLAY \
-  XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" XDG_CACHE_HOME="$tmp/cache" \
+  XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" XDG_CACHE_HOME="$tmp/cache" XDG_STATE_HOME="$tmp/state" \
   timeout $(( ${M3M0_TIMEOUT:-30} + 15 )) dbus-run-session -- sh -c '
   gnome-shell --headless --no-x11 --virtual-monitor 1706x1066 --wayland-display "$1" >/dev/null 2>&1 &
   shell=$!

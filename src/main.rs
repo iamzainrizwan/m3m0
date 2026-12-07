@@ -138,7 +138,8 @@ enum Overlay {
     Db { list: Vec<DbCandidate>, cur: usize },
     Cmd(String),
     /// staged changes; enter commits
-    Diff { scroll: usize },
+    /// `quit`: opened by :wq, so enter commits and then quits
+    Diff { scroll: usize, quit: bool },
     Log { entries: Vec<commit::Entry>, cur: usize },
     Link(cards::LinkPick),
     /// list of the week's PDFs (o in the pdf panel, :pdf)
@@ -1786,10 +1787,11 @@ impl App {
                 }
                 _ => {}
             },
-            Overlay::Diff { scroll } => match k {
+            Overlay::Diff { scroll, quit } => match k {
                 K::Ch('j') | K::Down => *scroll += 1,
                 K::Ch('k') | K::Up => *scroll = scroll.saturating_sub(1),
                 K::Enter => {
+                    self.quit_after_commit = *quit;
                     self.overlay = Overlay::None;
                     self.deferred.push(Deferred::Commit);
                 }
@@ -2137,7 +2139,16 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             (Some("q" | "quit"), _) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            (Some("wq" | "x" | "wq!" | "x!"), _) => {
+            // review the staged changes, then enter commits and quits
+            (Some("wq" | "x"), _) => {
+                if self.changes.ops.is_empty() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    self.overlay = Overlay::Diff { scroll: 0, quit: true };
+                }
+            }
+            (Some("wq!" | "x!"), _) if self.changes.ops.is_empty() => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            (Some("wq!" | "x!"), _) => {
                 self.quit_after_commit = true;
                 self.deferred.push(Deferred::Commit);
             }
@@ -2182,7 +2193,7 @@ impl App {
                 if self.changes.ops.is_empty() {
                     self.msg = Some("nothing staged".into());
                 } else {
-                    self.overlay = Overlay::Diff { scroll: 0 };
+                    self.overlay = Overlay::Diff { scroll: 0, quit: false };
                 }
             }
             (Some("w!"), _) => self.deferred.push(Deferred::Commit),
@@ -3680,13 +3691,13 @@ impl App {
                     ui.label(RichText::new("j/k move · enter open (saved) · esc cancel").color(COMMENT).size(12.0));
                 });
             }
-            Overlay::Diff { scroll } => {
+            Overlay::Diff { scroll, quit } => {
                 let Some(Ok(d)) = &self.data else { return };
                 let name = |id: &str| if id.starts_with("tmp-") { "(new)".to_owned() } else { d.kb.name(id) };
                 let lines: Vec<(char, String)> = self.changes.ops.iter().map(|o| commit::describe(o, &name)).collect();
                 let scroll = (*scroll).min(lines.len().saturating_sub(1));
                 let h = (screen.height() - 120.0).min(140.0 + lines.len() as f32 * 26.0);
-                modal(ctx, &format!("staged · {} changes", lines.len()), screen, Vec2::new(900.0, h), |ui| {
+                modal(ctx, &format!("staged · {} {}", lines.len(), plural(lines.len(), "change")), screen, Vec2::new(900.0, h), |ui| {
                     egui::ScrollArea::vertical().max_height(h - 110.0).show(ui, |ui| {
                         for (i, (c, t)) in lines.iter().enumerate().skip(scroll) {
                             let col = match c {
@@ -3703,7 +3714,7 @@ impl App {
                         }
                     });
                     ui.add_space(8.0);
-                    ui.label(RichText::new("enter commit to RemNote · j/k scroll · esc back · u in the outline undoes").color(COMMENT).size(12.0));
+                    ui.label(RichText::new(if *quit { "enter commit to RemNote and quit · j/k scroll · esc stay · u in the outline undoes" } else { "enter commit to RemNote · j/k scroll · esc back · u in the outline undoes" }).color(COMMENT).size(12.0));
                 });
             }
             Overlay::Log { entries, cur } => {

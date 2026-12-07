@@ -199,8 +199,11 @@ pub struct Staged {
     pub ops: Vec<Op>,
 }
 
+/// `$XDG_STATE_HOME/m3m0/staged.json` (previews point it at a throwaway dir,
+/// so they never touch the real staged changes)
 pub fn staged_path() -> std::path::PathBuf {
-    crate::kb::home().join(".local/state/m3m0/staged.json")
+    let state = std::env::var("XDG_STATE_HOME").ok().filter(|s| !s.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(|| crate::kb::home().join(".local/state"));
+    state.join("m3m0/staged.json")
 }
 
 impl Staged {
