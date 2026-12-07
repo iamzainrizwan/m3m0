@@ -23,6 +23,8 @@ Open:
 - Markdown headings (files pane) get spacing above and below.
 - Better way to open an arbitrary file: maybe `o` in the files pane opens a
   fuzzy (fzf-style) file finder.
+- Insert content from a `.md` file in the files pane into the notes as is
+  (yank/paste into insert mode) instead of retyping it.
 - Files pane in general: flashcard decks and `.md` files are cramped and hard
   to scan; needs more breathing room.
 - Typing `# ` at the start of a rem makes it a heading: the bullet goes and
