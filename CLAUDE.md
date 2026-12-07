@@ -67,6 +67,8 @@ table: `docs/bridge.md`. Review grades go the same way (`review` op).
 - `src/graph.rs`: graph view (pages/terms/citations, m3m0 look)
 - `src/deck.rs` + `src/cards.rs`: Claude decks, pairing, links, cards view
 - `src/chat.rs`: `claude -p` chat panel
+- `src/lint.rs`: `:wl`, Claude (Sonnet) proofreads staged rems; fixes come back as staged Updates
+- `src/tex.rs`: LaTeX autocomplete inside `$..$` (command list + commands used in the notes, tab stops)
 - `src/review.rs`: due queue + grading through the bridge
 - `src/inhibit.rs`: GNOME logout inhibitor while anything is uncommitted
 - `src/boot.rs`, `src/icon.rs`, `src/theme.rs`, `src/config.rs`
