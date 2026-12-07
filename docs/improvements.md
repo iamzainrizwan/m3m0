@@ -24,4 +24,15 @@ Open:
 - Typing `# ` at the start of a rem makes it a heading: the bullet goes and
   the heading formatting shows live. `backspace` on an empty heading turns
   it back into a plain bullet.
-- `ctrl-tab` swaps between windows.
+- `ctrl-tab` cycles panes, in insert mode too (`tab` doesn't work there).
+- Ordered (`>>>`) cards show their order numbers instead of bullets, to keep
+  track of position.
+- `yy` also copies to the system clipboard.
+- Status dots: some way to tell what each one means (e.g. hover tooltip);
+  make them square.
+- LaTeX autocomplete like his nvim setup.
+- Bug: `enter` at the end of a bullet sometimes inserts a newline inside the
+  bullet instead of making a new one.
+- Bug: mouse clicks can desync the highlight from the perceived cursor.
+- Check: typing LaTeX without the `$` delimiters seems to wipe the
+  backslashes.
