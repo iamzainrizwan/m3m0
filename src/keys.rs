@@ -87,8 +87,8 @@ pub const HELP: &[Group] = &[
         keys: &[
             ("esc", "back to NORMAL (the change is staged when the cursor leaves the bullet)"),
             ("enter", "save, new bullet below (a child under >>> / >>A) / headings) · mid-line: split"),
-            ("enter (empty bullet)", "outdent it one level · at the top level: drop it"),
-            ("shift-enter", "newline inside the bullet (code blocks)"),
+            ("enter (empty bullet)", "outdent it one level · at the top level it stays, ready to type"),
+            ("shift-enter", "newline inside a code block (enter everywhere else)"),
             ("tab / s-tab", "save and indent / outdent, keep editing"),
             ("backspace (empty)", "delete the bullet, edit the one above"),
             ("[[", "reference autocomplete · ctrl-n/p or ↑↓ move · tab/enter pick"),

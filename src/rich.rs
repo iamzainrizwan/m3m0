@@ -345,6 +345,11 @@ pub struct Side {
     pub ref_extras: HashMap<String, Map<String, Value>>,
 }
 
+/// A backslash before this is a plain backslash, not an escape.
+fn literal_after_backslash(c: char) -> bool {
+    c.is_alphanumeric() || c.is_whitespace()
+}
+
 fn esc(t: &str) -> String {
     // escape markup characters; brackets/braces only when doubled ([[ / {{)
     let cs: Vec<char> = t.chars().collect();
@@ -352,7 +357,9 @@ fn esc(t: &str) -> String {
     for (i, &c) in cs.iter().enumerate() {
         // doubled, or last in the run (a [[ref]] token may follow)
         let doubled = cs.get(i + 1).is_none_or(|n| *n == c);
-        if matches!(c, '$' | '`' | '*' | '\\' | '⟪' | '⟫') || (matches!(c, '[' | '{') && doubled) {
+        // a backslash before a letter, digit, space or the end is read as itself (`\alpha`)
+        let bare = c == '\\' && cs.get(i + 1).is_none_or(|n| literal_after_backslash(*n));
+        if (matches!(c, '$' | '`' | '*' | '\\' | '⟪' | '⟫') && !bare) || (matches!(c, '[' | '{') && doubled) {
             s.push('\\');
         }
         s.push(c);
@@ -697,8 +704,15 @@ pub fn inline(s: &str, resolve: &dyn Fn(&str) -> Option<String>, side: &Side, ne
         let mut stop = rest.len();
         while let Some((k, c)) = it.next() {
             if c == '\\' {
-                if let Some((_, n)) = it.next() {
-                    t.push(n);
+                match it.peek() {
+                    // LaTeX typed without its $s keeps its backslashes
+                    None => t.push('\\'),
+                    Some(&(_, n)) if literal_after_backslash(n) => t.push('\\'),
+                    Some(_) => {
+                        if let Some((_, n)) = it.next() {
+                            t.push(n);
+                        }
+                    }
                 }
                 continue;
             }
@@ -788,6 +802,17 @@ mod tests {
         let l = text_to_line("`a::b` and $x >> y$ :: def", &|_| None, &side, &mut || "c".into());
         assert_eq!(l.kind, Kind::Concept);
         assert_eq!(to_rt(&l.back), json!(["def"]));
+    }
+
+    #[test]
+    fn bare_backslashes_stay() {
+        let side = Side::default();
+        let l = text_to_line(r"\alpha x \ y \$ \\$ end\", &|_| None, &side, &mut || "c".into());
+        assert_eq!(plain(&l.front, &|_| String::new()), r"\alpha x \ y $ \$ end\");
+        // and back: plain text with backslashes round-trips
+        let back = rt(r#"["\\alpha \\$ \\\\ \\* end\\"]"#);
+        let r = round(&Line { kind: Kind::Plain, front: back.clone(), back: vec![] });
+        assert_eq!(to_rt(&r.front), to_rt(&back));
     }
 
     #[test]

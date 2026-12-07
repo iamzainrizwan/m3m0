@@ -273,6 +273,8 @@ struct App {
     restore_place: bool,
     /// zz / zt / zb: where the next notes scroll puts the cursor bullet
     scroll_align: Option<egui::Align>,
+    /// a bullet (or the title) was clicked this frame: insert mode follows it
+    row_clicked: bool,
     /// RemNote's db as last seen (mtime of the db and its -wal), when it was
     /// checked, whether it changed since the snapshot, and a fresh load in flight
     db_seen: Option<std::time::SystemTime>,
@@ -441,6 +443,7 @@ impl App {
             on_title: false,
             restore_place: false,
             scroll_align: None,
+            row_clicked: false,
             db_seen: None,
             db_checked: 0.0,
             db_stale: false,
@@ -948,7 +951,24 @@ impl App {
     /// Keep the notes cursor open on the cursor bullet whenever the notes have
     /// the keys (NORMAL), and closed (saved) otherwise. Insert is left alone.
     fn sync_cursor(&mut self, d: &mut Loaded) {
+        let clicked = std::mem::take(&mut self.row_clicked);
         if self.editing.as_ref().is_some_and(|e| e.mode == editor::LineMode::Insert) {
+            // a click on another bullet while typing: keep typing there
+            if clicked {
+                let rows = self.week.as_ref().map(|w| note_rows(&d.kb, w, &self.folded)).unwrap_or_default();
+                let want = match &self.week {
+                    Some(w) if self.on_title => Some(w.clone()),
+                    _ => rows.get(self.note_cur).map(|r| r.0.clone()),
+                };
+                if let Some(id) = want.filter(|id| self.editing.as_ref().is_some_and(|e| &e.id != id)) {
+                    let cur = self.note_cur;
+                    self.finish_edit(d);
+                    // the old bullet may have been dropped (empty): find the clicked one again
+                    let rows = self.week.as_ref().map(|w| note_rows(&d.kb, w, &self.folded)).unwrap_or_default();
+                    self.note_cur = rows.iter().position(|r| r.0 == id).unwrap_or(cur);
+                    self.start_edit(d, &id, true, false);
+                }
+            }
             return;
         }
         let rows = self.week.as_ref().map(|w| note_rows(&d.kb, w, &self.folded)).unwrap_or_default();
@@ -3219,6 +3239,7 @@ impl App {
                             if click.clicked() {
                                 self.on_title = true;
                                 self.focus = Focus::Notes;
+                                self.row_clicked = true;
                             }
                             if on_title && self.scroll_notes {
                                 click.scroll_to_me(self.scroll_align);
@@ -3242,7 +3263,8 @@ impl App {
                                     if let Some(e) = editing.as_mut().filter(|e| &e.id == id) {
                                         // keep the bullet (red) so the line doesn't jump; headings have none
                                         if heading.is_none() {
-                                            editor::edit_bullet(ui);
+                                            let num = e.list.unwrap_or_else(|| d.kb.is_list_item(id)).then(|| list_number(&d.kb, id)).flatten();
+                                            editor::edit_bullet(ui, num);
                                         }
                                         editor::edit_ui(ui, e, &d.kb);
                                         return;
@@ -3294,6 +3316,7 @@ impl App {
                                     self.note_cur = i;
                                     self.on_title = false;
                                     self.focus = Focus::Notes;
+                                    self.row_clicked = true;
                                 }
                                 if resp.double_clicked() && kids {
                                     if !self.folded.remove(id) {
@@ -4313,7 +4336,9 @@ fn answer(ui: &mut egui::Ui, kb: &Kb, math: &mut math::Math, text: &str) {
 fn list_number(kb: &Kb, id: &str) -> Option<&'static str> {
     static NUMS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     let p = kb.q.get(id)?.get("parent")?.as_str()?;
-    let n = kb.children(Some(p)).iter().filter(|k| kb.is_list_item(k)).position(|k| k == id)?;
+    // numbered items before it (it may be about to become one: typed `1. `)
+    let kids = kb.children(Some(p));
+    let n = kids.iter().take_while(|k| *k != id).filter(|k| kb.is_list_item(k)).count();
     NUMS.get_or_init(|| (1..=500).map(|n| format!("{n}.")).collect()).get(n).map(String::as_str)
 }
 

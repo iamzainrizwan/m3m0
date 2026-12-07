@@ -34,6 +34,8 @@ pub struct Editing {
     pub hist: Vec<(String, usize)>,
     /// the text when editing started (changed = uncommitted work)
     pub start: String,
+    /// (text length, caret) last frame: when either changes, the notes scroll to the caret
+    pub seen: (usize, usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -76,7 +78,7 @@ impl Editing {
         let n = text.chars().count();
         let c = caret.min(n.saturating_sub(1));
         let orig = rich::Line { kind: rich::Kind::Plain, front: vec![], back: vec![] };
-        Editing { id: String::new(), buf: text.to_owned(), side: rich::Side::default(), orig, fresh: false, created: false, ac: None, sel: (c, c), push: true, undo: None, slash: None, mode: LineMode::Normal, op: String::new(), list: None, hist: vec![], start: text.to_owned() }
+        Editing { id: String::new(), buf: text.to_owned(), side: rich::Side::default(), orig, fresh: false, created: false, ac: None, sel: (c, c), push: true, undo: None, slash: None, mode: LineMode::Normal, op: String::new(), list: None, hist: vec![], start: text.to_owned(), seen: (usize::MAX, 0) }
     }
     /// anything here that isn't staged yet: a new bullet, or text changed since editing began
     pub fn unsaved(&self) -> bool {
@@ -163,6 +165,11 @@ pub struct Ac {
 
 const EDIT_ID: &str = "m3m0-edit";
 
+/// A >>> card whose items are numbered.
+fn ordered_card(kb: &Kb, id: &str) -> bool {
+    kb.line_of(id).kind == rich::Kind::MultiLine && kb.children(Some(id)).iter().any(|k| kb.is_list_item(k))
+}
+
 fn cloze_id() -> String {
     // RemNote cloze ids are numeric strings
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -178,6 +185,9 @@ impl App {
         if self.editing.as_ref().is_some_and(|e| e.mode != LineMode::Insert) {
             return vim_keys(ctx);
         }
+        // shift-enter is a newline only in a code block; anywhere else it's enter
+        // (a shift still held from a capital letter would otherwise break the line)
+        let code = self.editing.as_ref().is_some_and(|e| e.buf.starts_with("```"));
         let mut out = vec![];
         ctx.input_mut(|i| {
             let mods = i.modifiers;
@@ -194,7 +204,7 @@ impl App {
                 let plain = !modifiers.ctrl && !modifiers.alt;
                 let k = match key {
                     E::Escape => Some(K::Esc),
-                    E::Enter if !modifiers.shift => Some(K::Enter),
+                    E::Enter if !modifiers.shift || !code => Some(K::Enter),
                     E::Tab if modifiers.shift => Some(K::ShiftTab),
                     E::Tab => Some(K::Tab),
                     E::Backspace if plain => Some(K::Back),
@@ -228,7 +238,7 @@ impl App {
         let buf = rich::line_to_text(&orig, &|r| d.kb.name(r), &mut side);
         let at = if at_end { buf.chars().count() } else { 0 };
         let orig_text = buf.clone();
-        self.editing = Some(Editing { id: id.to_owned(), buf, side, orig, fresh: true, created, ac: None, sel: (at, at), push: true, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![(orig_text.clone(), at)], start: orig_text });
+        self.editing = Some(Editing { id: id.to_owned(), buf, side, orig, fresh: true, created, ac: None, sel: (at, at), push: true, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![(orig_text.clone(), at)], start: orig_text, seen: (usize::MAX, 0) });
         self.focus = Focus::Notes;
     }
 
@@ -310,7 +320,7 @@ impl App {
         if *cid != id {
             return false;
         }
-        let line = line.clone();
+        let mut line = line.clone();
         let Some((p, pos)) = Self::parent_pos(d, &id) else { return false };
         let to = if indent {
             if pos == 0 {
@@ -332,13 +342,15 @@ impl App {
         if !self.changes.drop_create(&mut d.kb, &id) {
             return false;
         }
+        // numbered only while it's an item of an ordered >>> card
+        line.list = ordered_card(&d.kb, &to.0).then_some(true);
         self.changes.apply(&mut d.kb, Op::Create { id: id.clone(), parent: to.0, pos: to.1, line });
         self.cursor_to(d, &id);
         true
     }
 
-    /// Enter in insert mode. Empty bullet: outdent it (at the top level: drop
-    /// it and leave insert). Caret mid-line: split, the rest goes to a new
+    /// Enter in insert mode. Empty bullet: outdent it (at the top level it
+    /// stays, ready to type). Caret mid-line: split, the rest goes to a new
     /// bullet. At the end: a new bullet (a child under >>> / >>A) / headings).
     fn enter(&mut self, d: &mut Loaded) {
         let Some(e) = &self.editing else { return };
@@ -354,18 +366,7 @@ impl App {
                 }
                 return;
             }
-            let created = e.created;
-            let page = self.week.clone().unwrap_or_default();
-            let rows = note_rows(&d.kb, &page, &self.folded);
-            let i = rows.iter().position(|r| r.0 == id).unwrap_or(0);
-            self.editing = None;
-            if !(created && self.changes.drop_create(&mut d.kb, &id)) {
-                self.delete(d, &id);
-            }
-            if let Some(prev) = i.checked_sub(1).and_then(|i| rows.get(i)) {
-                let prev = prev.0.clone();
-                self.cursor_to(d, &prev);
-            }
+            // at the top level it stays: keep typing (esc or moving off drops it if left empty)
             return;
         }
         let (lo, hi) = (e.sel.0.min(e.sel.1), e.sel.0.max(e.sel.1));
@@ -893,7 +894,7 @@ impl App {
         let line = rich::Line { kind: rich::Kind::Plain, front: vec![], back: vec![] };
         let mut line = LineJson::of(&line);
         // a new item of an ordered >>> card is numbered too
-        if d.kb.line_of(&parent).kind == rich::Kind::MultiLine && d.kb.children(Some(&parent)).iter().any(|k| d.kb.is_list_item(k)) {
+        if ordered_card(&d.kb, &parent) {
             line.list = Some(true);
         }
         self.changes.apply(&mut d.kb, Op::Create { id: id.clone(), parent, pos, line });
@@ -1318,19 +1319,26 @@ impl App {
 }
 
 /// The bullet in front of the edit box: same glyph, size and width as
-/// render::line's, red, on the edit text's baseline.
-pub fn edit_bullet(ui: &mut egui::Ui) {
-    let baseline = |t: RichText| {
-        let g = egui::WidgetText::from(t).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default);
+/// render::line's, red, on the edit text's baseline. `num`: an ordered
+/// card's item shows its number instead.
+pub fn edit_bullet(ui: &mut egui::Ui, num: Option<&str>) {
+    let mark = num.map_or("•  ".to_owned(), |n| format!("{n}  "));
+    let (dot, _) = {
+        let g = egui::WidgetText::from(RichText::new(&mark).size(NOTE_TEXT - 2.0).color(RED)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default);
         let b = g.rows.first().and_then(|r| r.glyphs.first()).map(|g| g.pos.y).unwrap_or(0.0);
         (g, b)
     };
-    let (dot, db) = baseline(RichText::new("•  ").size(NOTE_TEXT - 2.0).color(RED));
-    let (_, tb) = baseline(RichText::new("x").font(FontId::monospace(NOTE_TEXT)));
+    let tb = {
+        let g = egui::WidgetText::from(RichText::new("x").font(FontId::monospace(NOTE_TEXT))).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default);
+        g.rows.first().and_then(|r| r.glyphs.first()).map(|g| g.pos.y).unwrap_or(0.0)
+    };
+    let db = dot.rows.first().and_then(|r| r.glyphs.first()).map(|g| g.pos.y).unwrap_or(0.0);
     let h = ui.fonts(|f| f.row_height(&FontId::monospace(NOTE_TEXT)));
     let (r, _) = ui.allocate_exact_size(Vec2::new(dot.size().x, h), Sense::hover());
-    let _ = db;
-    render::square_bullet(ui.painter(), r.min.x, r.min.y + tb, NOTE_TEXT, RED);
+    match num {
+        Some(_) => ui.painter().galley(Pos2::new(r.min.x, r.min.y + tb - db), dot, RED),
+        None => render::square_bullet(ui.painter(), r.min.x, r.min.y + tb, NOTE_TEXT, RED),
+    }
     // render::line packs the bullet and text with no gap
     ui.add_space(-ui.spacing().item_spacing.x);
 }
@@ -1480,6 +1488,16 @@ pub fn edit_ui_font(ui: &mut egui::Ui, e: &mut Editing, kb: &Kb, font: FontId) {
     }
     if !out.response.has_focus() {
         out.response.request_focus();
+    }
+    // typing or moving the caret keeps it on screen (our keys bypass the text
+    // box, so egui never scrolls to it by itself)
+    let caret_at = e.sel.1.min(n);
+    if e.seen != (n, caret_at) {
+        e.seen = (n, caret_at);
+        let r = out.galley.pos_from_ccursor(CCursor::new(caret_at)).translate(out.galley_pos.to_vec2()).expand2(Vec2::new(0.0, 48.0));
+        if !ui.clip_rect().contains_rect(r) {
+            ui.scroll_to_rect(r, None);
+        }
     }
     if e.slash.is_some() && e.slash_items().is_none() {
         e.slash = None;
@@ -1730,7 +1748,7 @@ mod tests {
 
     fn ed(buf: &str, start: &str, created: bool) -> Editing {
         let orig = rich::Line { kind: rich::Kind::Plain, front: vec![], back: vec![] };
-        Editing { id: "x".into(), buf: buf.into(), side: rich::Side::default(), orig, fresh: false, created, ac: None, sel: (0, 0), push: false, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![], start: start.into() }
+        Editing { id: "x".into(), buf: buf.into(), side: rich::Side::default(), orig, fresh: false, created, ac: None, sel: (0, 0), push: false, undo: None, slash: None, mode: LineMode::Insert, op: String::new(), list: None, hist: vec![], start: start.into(), seen: (usize::MAX, 0) }
     }
 
     #[test]
