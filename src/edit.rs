@@ -253,6 +253,7 @@ pub fn pkey(parent: &str) -> Option<String> {
 }
 
 fn apply(kb: &mut Kb, op: &Op) {
+    kb.words_stale = true;
     match op {
         Op::Create { id, parent, pos, line } if line.kind == "__restore__" => {
             let docs: Vec<(String, Value)> = serde_json::from_value(line.front.clone()).unwrap_or_default();

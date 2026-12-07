@@ -8,7 +8,7 @@
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const CARD_ITEM: &str = "SrPWzY0xLzu625Ted";
@@ -72,6 +72,8 @@ pub struct Kb {
     pub aliases: HashMap<String, Value>,
     /// words used in the notes (4+ letters), most used first, for word autocomplete
     pub words: Vec<String>,
+    /// staged ops changed the notes since `words` was built
+    pub words_stale: bool,
 }
 
 /// Consistent in-memory copy of the live DB (WAL included), never writing to it.
@@ -144,7 +146,7 @@ impl Kb {
         }
         drop(st);
         let db_bytes = std::fs::metadata(db).map(|m| m.len()).unwrap_or(0);
-        let mut kb = Kb { q, kids, dirs, cards, db_bytes, card_docs, aliases: alias_rt, words: vec![] };
+        let mut kb = Kb { q, kids, dirs, cards, db_bytes, card_docs, aliases: alias_rt, words: vec![], words_stale: false };
         kb.words = kb.vocab();
         Ok(kb)
     }
@@ -154,16 +156,23 @@ impl Kb {
     }
 
     /// Every word of 4+ letters in the notes (outside [[refs]] and $math$), most
-    /// used first, in its most used spelling.
-    fn vocab(&self) -> Vec<String> {
+    /// used first, in its most used spelling. Words used once are dropped
+    /// (mostly typos) unless they're in a rem name (a short front: a term or
+    /// a title, the same rems word autocomplete offers as [[refs]]).
+    pub fn vocab(&self) -> Vec<String> {
         let mut seen: HashMap<String, HashMap<String, u32>> = HashMap::new();
+        let mut named: HashSet<String> = HashSet::new();
         for d in self.q.values() {
             for side in ["key", "value"] {
                 let t = self.text(d.get(side), false);
+                let name = side == "key" && t.chars().count() <= 50 && t.split_whitespace().count() <= 6;
                 let mut skip: Option<char> = None;
                 let mut w = String::new();
                 let mut flush = |w: &mut String| {
                     if w.chars().count() >= 4 && w.chars().count() <= 30 {
+                        if name {
+                            named.insert(w.to_lowercase());
+                        }
                         *seen.entry(w.to_lowercase()).or_default().entry(w.clone()).or_default() += 1;
                     }
                     w.clear();
@@ -187,15 +196,14 @@ impl Kb {
             }
         }
         let mut out: Vec<(u32, String)> = seen
-            .into_values()
-            .map(|forms| {
+            .into_iter()
+            .filter(|(lw, forms)| named.contains(lw) || forms.values().sum::<u32>() >= 2)
+            .map(|(_, forms)| {
                 let n = forms.values().sum();
                 let best = forms.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|f| f.0).unwrap_or_default();
                 (n, best.trim_end_matches('-').to_owned())
             })
             .collect();
-        // used once is mostly typos
-        out.retain(|w| w.0 >= 2);
         out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         out.into_iter().map(|w| w.1).collect()
     }

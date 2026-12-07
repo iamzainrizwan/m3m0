@@ -2246,6 +2246,13 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        // word autocomplete picks up staged rems (once a frame, not once an op)
+        if let Some(Ok(d)) = &mut self.data {
+            if d.kb.words_stale {
+                d.kb.words = d.kb.vocab();
+                d.kb.words_stale = false;
+            }
+        }
         if self.data.is_none() {
             if let Ok(d) = self.rx.try_recv() {
                 self.data = Some(d);
