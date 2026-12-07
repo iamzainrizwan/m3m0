@@ -12,6 +12,7 @@ mod editor;
 mod icon;
 mod inhibit;
 mod kb;
+mod lint;
 mod graph;
 mod keys;
 mod math;
@@ -187,6 +188,8 @@ enum Deferred {
     Prompt(Prompt, String),
     /// files pane `i`: markdown lines into the notes below the cursor bullet
     InsertMd(String),
+    /// `:wl`: Claude proofreads the staged rems
+    Lint,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -231,6 +234,8 @@ struct App {
     editing: Option<editor::Editing>,
     bridge: bridge::Bridge,
     committing: Option<mpsc::Receiver<(commit::Outcome, Vec<edit::Op>)>>,
+    /// `:wl` running: Claude's fixes, and each rem's text as sent (with its refs / clozes)
+    linting: Option<(mpsc::Receiver<Result<Vec<lint::Fix>, String>>, std::collections::HashMap<String, rich::Side>)>,
     pdfs: pdf::Pdfs,
     graph: Option<graph::Graph>,
     view_graph: bool,
@@ -425,6 +430,7 @@ impl App {
             clipboard: None,
             bridge,
             committing: None,
+            linting: None,
             pdfs,
             graph: None,
             view_graph: false,
@@ -2272,6 +2278,7 @@ impl App {
                 }
             }
             (Some("w!"), _) => self.deferred.push(Deferred::Commit),
+            (Some("wl"), _) => self.deferred.push(Deferred::Lint),
             (Some("stage"), Some(path)) => self.deferred.push(Deferred::Stage(path.to_owned())),
             (Some("log"), _) => self.overlay = Overlay::Log { entries: commit::read_log(), cur: 0 },
             (Some("help" | "h"), _) => self.overlay = Overlay::Help { scroll: 0, tab: 0 },
@@ -2487,6 +2494,12 @@ impl eframe::App for App {
                         self.data = Some(Ok(d));
                     }
                 }
+                Deferred::Lint => {
+                    if let Some(Ok(mut d)) = self.data.take() {
+                        self.start_lint(ctx, &mut d);
+                        self.data = Some(Ok(d));
+                    }
+                }
                 Deferred::InsertMd(text) => {
                     if let Some(Ok(mut d)) = self.data.take() {
                         self.insert_md(&mut d, &text);
@@ -2540,6 +2553,13 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.msg = Some(format!("not closing: {} uncommitted {} · :w to commit · :wq commit and quit · :q! quit and drop them", self.changes.ops.len(), plural(self.changes.ops.len(), "change")));
             }
+        }
+        if let Some((rx, _)) = &self.linting {
+            if let Ok(r) = rx.try_recv() {
+                let sides = self.linting.take().map(|l| l.1).unwrap_or_default();
+                self.finish_lint(r, sides);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
         if let Some(rx) = &self.committing {
             if let Ok((out, ops)) = rx.try_recv() {
@@ -4080,6 +4100,111 @@ impl App {
     /// `{"id", "front"?, "back"?}` with new rich text; kind unchanged), so they get
     /// reviewed in `:diff` and sent with `:w` like any edit. Rems that no longer
     /// match (missing, or `"was"` given and different) are skipped.
+    /// `:wl`: send the pages holding staged rems to Claude (lint.rs).
+    fn start_lint(&mut self, ctx: &egui::Context, d: &mut Loaded) {
+        if self.linting.is_some() || self.committing.is_some() {
+            self.msg = Some("busy: wait for the lint / commit running now".into());
+            return;
+        }
+        if self.editing.as_ref().is_some_and(|e| e.unsaved()) {
+            let id = self.finish_edit(d);
+            if let Some(id) = id {
+                self.cursor_to(d, &id);
+            }
+        }
+        // staged rems still there (creates and edits)
+        let mut staged: Vec<String> = vec![];
+        for op in &self.changes.ops {
+            if let edit::Op::Create { id, .. } | edit::Op::Update { id, .. } = op {
+                if d.kb.q.contains_key(id) && !staged.contains(id) {
+                    staged.push(id.clone());
+                }
+            }
+        }
+        if staged.is_empty() {
+            self.msg = Some("nothing staged to lint".into());
+            return;
+        }
+        let mut pages: Vec<String> = vec![];
+        for id in &staged {
+            if let Some(p) = page_of(d, id).filter(|p| !pages.contains(p)) {
+                pages.push(p);
+            }
+        }
+        let mut text = String::new();
+        let mut sides: std::collections::HashMap<String, rich::Side> = Default::default();
+        for p in &pages {
+            text.push_str(&format!("# page: {}\n", d.kb.name(p)));
+            for (id, depth) in note_rows(&d.kb, p, &HashSet::new()) {
+                let mut side = rich::Side::default();
+                let t = rich::line_to_text(&d.kb.line_of(&id), &|r| d.kb.name(r), &mut side);
+                let mark = if staged.contains(&id) { "*" } else { " " };
+                text.push_str(&format!("{mark}{id} | {depth} | {}\n", t.replace('\n', "\\n")));
+                sides.insert(id, side);
+            }
+        }
+        // terms to link: concept / descriptor fronts and headings in these modules
+        let mods: Vec<Option<String>> = pages.iter().map(|p| d.kb.module_of(p)).collect();
+        let mut terms: Vec<String> = d
+            .kb
+            .q
+            .keys()
+            .filter(|k| !d.kb.is_hidden(k) && mods.contains(&d.kb.module_of(k)))
+            .filter(|k| matches!(d.kb.line_of(k).kind, rich::Kind::Concept | rich::Kind::Descriptor))
+            .map(|k| d.kb.name(k))
+            .filter(|n| (3..=50).contains(&n.chars().count()) && !n.contains(['[', ']', '$', '\n']))
+            .collect();
+        terms.sort();
+        terms.dedup();
+        terms.truncate(400);
+        let rc = ctx.clone();
+        let rx = lint::start(text, terms, move || rc.request_repaint());
+        self.linting = Some((rx, sides));
+        self.msg = Some(format!("claude is proofreading {} staged {}…", staged.len(), plural(staged.len(), "rem")));
+    }
+
+    /// Stage Claude's fixes as one undo group and open :diff on them.
+    fn finish_lint(&mut self, r: Result<Vec<lint::Fix>, String>, sides: std::collections::HashMap<String, rich::Side>) {
+        let fixes = match r {
+            Ok(f) => f,
+            Err(e) => {
+                self.msg = Some(format!("lint failed: {e}"));
+                return;
+            }
+        };
+        let Some(Ok(d)) = &mut self.data else { return };
+        let mut n = 0;
+        let mut whys = vec![];
+        self.changes.begin();
+        for f in fixes {
+            // only rems that were sent (a made-up id is dropped)
+            let Some(side) = sides.get(&f.id) else { continue };
+            let near = f.id.clone();
+            let mut k = 0u64;
+            let line = rich::text_to_line(&f.text.replace("\\n", "\n"), &|nm| d.kb.resolve(nm, Some(&near)), side, &mut || {
+                k += 1;
+                format!("{}{k}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis()).unwrap_or(0))
+            });
+            let before = edit::LineJson::of(&d.kb.line_of(&f.id));
+            let after = edit::LineJson::of(&line);
+            if before != after {
+                self.changes.apply(&mut d.kb, edit::Op::Update { id: f.id.clone(), before, after });
+                n += 1;
+                if !f.why.is_empty() {
+                    whys.push(f.why);
+                }
+            }
+        }
+        self.changes.end();
+        if n == 0 {
+            self.msg = Some("lint: claude found nothing to fix".into());
+            return;
+        }
+        whys.dedup();
+        self.msg = Some(format!("lint: {n} {} staged ({}) · enter commits, u undoes them", if n == 1 { "fix" } else { "fixes" }, whys.join("; ")));
+        self.overlay = Overlay::Diff { scroll: 0, quit: false };
+    }
+
     fn stage_file(&mut self, path: &str) {
         if self.committing.is_some() {
             self.msg = Some("committing… try again when it's done".into());

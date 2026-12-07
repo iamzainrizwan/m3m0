@@ -147,6 +147,7 @@ pub const HELP: &[Group] = &[
         title: "commit (staged edits → RemNote)",
         keys: &[
             (":w", "review the staged diff · enter commits, esc goes back"),
+            (":wl", "claude (sonnet) proofreads the staged rems first: typos, formatting, [[links]] to terms · its fixes are staged (u undoes) and the diff opens"),
             (":w!", "commit straight away"),
             (":stage FILE", "stage edits prepared outside m3m0 (json list of {id, front, back?}); review with :diff"),
             (":log", "past commits · enter stages a revert of one"),
