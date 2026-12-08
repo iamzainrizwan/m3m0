@@ -94,7 +94,7 @@ dirs under `~/.cache/m3m0/remnote-shell`) on the Wayland display
 runs with `--socket=wayland --nosocket=x11 --nosocket=fallback-x11
 --env=XDG_SESSION_TYPE=wayland` and `--ozone-platform=wayland`. Its window
 lives only on that virtual monitor and never shows; it isn't minimised either,
-so its timers aren't throttled. Both outlive m3m0, as RemNote always has.
+so its timers should not be throttled (not measured). Both outlive m3m0, as RemNote always has.
 Without gnome-shell it falls back to a normal window that `minimise_remnote`
 iconifies the moment it maps (XWayland `_NET_CLIENT_LIST`, WM_CLASS
 `remnote`, ICCCM `WM_CHANGE_STATE`), which flashes for a frame or two.
