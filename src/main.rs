@@ -112,7 +112,7 @@ const HEADINGS: [f32; 5] = [21.0, 18.5, 17.0, 16.0, 15.5];
 const MEASURE: f32 = 860.0;
 const SIDEBAR_MIN: f32 = 120.0;
 const SIDEBAR_MAX: f32 = 480.0;
-const BAR_LOGO: (Pos2, f32) = (Pos2::new(14.0, 8.0), 2.6);
+const BAR_LOGO: (Pos2, f32) = (Pos2::new(14.0, 10.0), 2.8);
 const HALF_PAGE: usize = 12;
 
 struct Loaded {
@@ -3326,8 +3326,8 @@ impl App {
                                 ui.set_width(ui.available_width());
                                 // the module in the logo's dot-matrix style (digits red)
                                 let k = if kicker.is_empty() { "PAGE".to_owned() } else { kicker.to_uppercase() };
-                                let (kr, _) = ui.allocate_exact_size(Vec2::new(boot::dots_width(&k, 2.8), 2.8 * 5.0), Sense::hover());
-                                boot::paint_dots(ui.painter(), kr.min, &k, 2.8, FG);
+                                let (kr, _) = ui.allocate_exact_size(Vec2::new(boot::dots_width(&k, 2.0), 2.0 * 7.0), Sense::hover());
+                                boot::paint_dots(ui.painter(), kr.min, &k, 2.0, FG);
                                 ui.add_space(4.0);
                                 match editing.as_mut().filter(|e| e.id == w) {
                                     Some(e) => editor::edit_ui_font(ui, e, &d.kb, FontId::new(TITLE_TEXT, bold())),

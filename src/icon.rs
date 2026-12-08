@@ -1,8 +1,8 @@
 //! App icon: a dot-matrix "m" with a red block cursor after it (vim, keyboard-first),
-//! white on black, same dot style as the logo.
+//! white on black, round dots like the logo.
 
-/// 7-row m (the logo's m is x-height only; at icon size the full height reads better)
-const M: [&str; 7] = ["####.", "#.#.#", "#.#.#", "#.#.#", "#.#.#", "#.#.#", "#.#.#"];
+/// the logo's HD44780 m, stretched to 7 rows (full height reads better at icon size)
+const M: [&str; 7] = ["##.#.", "#.#.#", "#.#.#", "#.#.#", "#.#.#", "#...#", "#...#"];
 
 pub fn rgba(size: u32) -> Vec<u8> {
     let mut px = vec![0u8; (size * size * 4) as usize];
@@ -24,14 +24,22 @@ pub fn rgba(size: u32) -> Vec<u8> {
             dots.push((x, y as f32, [0xcc, 0x22, 0x22]));
         }
     }
+    // round dots, antialiased (coverage from the distance to the centre)
+    let rad = cell * 0.44;
     for (gx, gy, col) in dots {
-        let x0 = ((gx + 0.07) * cell) as u32;
-        let y0 = ((gy + 0.07) * cell) as u32;
-        let s = (cell * 0.86).max(1.0) as u32;
-        for y in y0..(y0 + s).min(size) {
-            for x in x0..(x0 + s).min(size) {
-                let i = ((y * size + x) * 4) as usize;
-                px[i..i + 3].copy_from_slice(&col);
+        let (cx, cy) = ((gx + 0.5) * cell, (gy + 0.5) * cell);
+        let (x0, x1) = ((cx - rad - 1.0).max(0.0) as u32, ((cx + rad + 1.0) as u32).min(size - 1));
+        let (y0, y1) = ((cy - rad - 1.0).max(0.0) as u32, ((cy + rad + 1.0) as u32).min(size - 1));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                let a = (rad - d + 0.5).clamp(0.0, 1.0);
+                if a > 0.0 {
+                    let i = ((y * size + x) * 4) as usize;
+                    for k in 0..3 {
+                        px[i + k] = px[i + k].max((col[k] as f32 * a) as u8);
+                    }
+                }
             }
         }
     }

@@ -4,17 +4,19 @@
 //! finished logo (no graph), which flies up as soon as the data is in.
 
 use crate::theme::*;
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Vec2};
 
-/// "m3m0", 5x7 cells per glyph. '#' = dot. Digits are drawn red.
-pub const GLYPHS: [[&str; 7]; 4] = [
-    [".....", ".....", "####.", "#.#.#", "#.#.#", "#.#.#", "#.#.#"],
-    ["####.", "....#", "....#", ".###.", "....#", "....#", "####."],
-    [".....", ".....", "####.", "#.#.#", "#.#.#", "#.#.#", "#.#.#"],
-    [".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."],
+/// "m3m0" in HD44780 (Hitachi character LCD) lowercase, 5x5 cells per glyph:
+/// the digits are cut to the m's x-height so the logo is one even line.
+/// '#' = dot. Digits are drawn red.
+pub const GLYPHS: [[&str; 5]; 4] = [
+    ["##.#.", "#.#.#", "#.#.#", "#...#", "#...#"],
+    ["#####", "...#.", "..##.", "....#", "####."],
+    ["##.#.", "#.#.#", "#.#.#", "#...#", "#...#"],
+    [".###.", "#..##", "#.#.#", "##..#", ".###."],
 ];
 pub const LOGO_COLS: f32 = 23.0; // 4 glyphs * 5 + 3 gaps
-pub const LOGO_ROWS: f32 = 7.0;
+pub const LOGO_ROWS: f32 = 5.0;
 
 /// (col, row, red) for every dot of the logo.
 pub fn logo_dots() -> Vec<(f32, f32, bool)> {
@@ -36,7 +38,7 @@ pub fn paint_logo(p: &egui::Painter, tl: Pos2, pitch: f32, alpha: f32) {
     for (c, r, red) in logo_dots() {
         let ctr = tl + Vec2::new((c + 0.5) * pitch, (r + 0.5) * pitch);
         let col = if red { RED } else { FG_BRIGHT };
-        p.rect_filled(Rect::from_center_size(ctr, Vec2::splat(pitch * 0.86)), 0.0, col.gamma_multiply(alpha));
+        p.circle_filled(ctr, pitch * 0.44, col.gamma_multiply(alpha));
     }
 }
 
@@ -53,7 +55,7 @@ pub fn paint_logo_glitch(p: &egui::Painter, tl: Pos2, pitch: f32, k: f32) {
         let dx = if h < left * 0.45 { (if h2 < 0.5 { -pitch } else { pitch }) * (1.0 + (h2 * 3.0).floor()) } else { 0.0 };
         let red = if h2 < left * 0.3 { !red } else { red };
         let ctr = tl + Vec2::new((c + 0.5) * pitch + dx, (r + 0.5) * pitch);
-        p.rect_filled(Rect::from_center_size(ctr, Vec2::splat(pitch * 0.86)), 0.0, if red { RED } else { FG_BRIGHT });
+        p.circle_filled(ctr, pitch * 0.44, if red { RED } else { FG_BRIGHT });
     }
 }
 
@@ -244,8 +246,7 @@ impl Boot {
                 }
                 Some((c, _, red)) => {
                     let r0 = 2.6 * scale;
-                    let side = (r0 * 2.0 + (pitch * 0.86 * scale - r0 * 2.0) * morph).max(1.0);
-                    let rounding = r0 * (1.0 - morph);
+                    let r = (r0 + (pitch * 0.44 * scale - r0) * morph).max(0.5);
                     let settled = if red { RED } else { FG_BRIGHT };
                     let mut col = lerp(FG_DIM, settled, morph);
                     // the scan bar flashes each column bright red as it passes
@@ -254,7 +255,7 @@ impl Boot {
                     if flash > 0.0 && t < MORPH + 0.6 {
                         col = lerp(col, RED_BRIGHT, flash);
                     }
-                    p.rect_filled(Rect::from_center_size(q, Vec2::splat(side)), CornerRadius::same(rounding as u8), col.gamma_multiply(smooth(t / 0.3)));
+                    p.circle_filled(q, r, col.gamma_multiply(smooth(t / 0.3)));
                 }
             }
         }
@@ -269,7 +270,7 @@ impl Boot {
             if on {
                 let cx = tl.x + (LOGO_COLS + 1.6) * pitch;
                 p.rect_filled(
-                    Rect::from_min_size(Pos2::new(cx, tl.y + 2.0 * pitch), Vec2::new(pitch * 0.9, 5.0 * pitch)),
+                    Rect::from_min_size(Pos2::new(cx, tl.y), Vec2::new(pitch * 0.9, 5.0 * pitch)),
                     0.0,
                     RED_CURSOR.gamma_multiply(text_a),
                 );
@@ -322,53 +323,53 @@ fn lerp(a: Color32, b: Color32, k: f32) -> Color32 {
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
-/// A 3x5 dot font for small labels in the logo's style (letters as capitals).
+/// The small dot font (module names): HD44780 capitals, 5x7, row by row.
 fn small_glyph(c: char) -> Option<&'static str> {
-    Some(match c.to_ascii_lowercase() {
-        'a' => ".#.#.#####.##.#",
-        'b' => "##.#.###.#.###.",
-        'c' => ".###..#..#...##",
-        'd' => "##.#.##.##.###.",
-        'e' => "####..##.#..###",
-        'f' => "####..##.#..#..",
-        'g' => ".###..#.##.#.##",
-        'h' => "#.##.#####.##.#",
-        'i' => "###.#..#..#.###",
-        'j' => "..#..#..##.#.#.",
-        'k' => "#.##.###.#.##.#",
-        'l' => "#..#..#..#..###",
-        'm' => "#.########.##.#",
-        'n' => "##.#.##.##.##.#",
-        'o' => ".#.#.##.##.#.#.",
-        'p' => "##.#.###.#..#..",
-        'q' => ".#.#.##.###..##",
-        'r' => "##.#.###.#.##.#",
-        's' => ".###...#...###.",
-        't' => "###.#..#..#..#.",
-        'u' => "#.##.##.##.####",
-        'v' => "#.##.##.##.#.#.",
-        'w' => "#.##.########.#",
-        'x' => "#.##.#.#.#.##.#",
-        'y' => "#.##.#.#..#..#.",
-        'z' => "###..#.#.#..###",
-        '0' => "####.##.##.####",
-        '1' => ".#.##..#..#.###",
-        '2' => "##...#.#.#..###",
-        '3' => "##...#.#...###.",
-        '4' => "#.##.####..#..#",
-        '5' => "####..##...###.",
-        '6' => ".###..####.####",
-        '7' => "###..#.#..#..#.",
-        '8' => "####.#####.####",
-        '9' => "####.####..###.",
-        '-' => "......###......",
+    Some(match c.to_ascii_uppercase() {
+        'A' => ".###.#...##...##...#######...##...#",
+        'B' => "####.#...##...#####.#...##...#####.",
+        'C' => ".###.#...##....#....#....#...#.###.",
+        'D' => "###..#..#.#...##...##...##..#.###..",
+        'E' => "######....#....####.#....#....#####",
+        'F' => "######....#....####.#....#....#....",
+        'G' => ".###.#...##....#.####...##...#.####",
+        'H' => "#...##...##...#######...##...##...#",
+        'I' => ".###...#....#....#....#....#...###.",
+        'J' => "..###...#....#....#....#.#..#..##..",
+        'K' => "#...##..#.#.#..##...#.#..#..#.#...#",
+        'L' => "#....#....#....#....#....#....#####",
+        'M' => "#...###.###.#.##.#.##...##...##...#",
+        'N' => "#...##...###..##.#.##..###...##...#",
+        'O' => ".###.#...##...##...##...##...#.###.",
+        'P' => "####.#...##...#####.#....#....#....",
+        'Q' => ".###.#...##...##...##.#.##..#..##.#",
+        'R' => "####.#...##...#####.#.#..#..#.#...#",
+        'S' => ".#####....#.....###.....#....#####.",
+        'T' => "#####..#....#....#....#....#....#..",
+        'U' => "#...##...##...##...##...##...#.###.",
+        'V' => "#...##...##...##...##...#.#.#...#..",
+        'W' => "#...##...##...##.#.##.#.##.#.#.#.#.",
+        'X' => "#...##...#.#.#...#...#.#.#...##...#",
+        'Y' => "#...##...##...#.#.#...#....#....#..",
+        'Z' => "#####....#...#...#...#...#....#####",
+        '0' => ".###.#...##..###.#.###..##...#.###.",
+        '1' => "..#...##....#....#....#....#...###.",
+        '2' => ".###.#...#....#...#...#...#...#####",
+        '3' => "#####...#...#.....#.....##...#.###.",
+        '4' => "...#...##..#.#.#..#.#####...#....#.",
+        '5' => "######....####.....#....##...#.###.",
+        '6' => "..##..#...#....####.#...##...#.###.",
+        '7' => "#####....#...#...#...#....#....#...",
+        '8' => ".###.#...##...#.###.#...##...#.###.",
+        '9' => ".###.#...##...#.####....#...#..##..",
+        '-' => "...............#####...............",
         _ => return None,
     })
 }
 
 /// Width of `text` in the small dot font at this pitch.
 pub fn dots_width(text: &str, pitch: f32) -> f32 {
-    text.chars().count() as f32 * 4.0 * pitch - pitch
+    text.chars().count() as f32 * 6.0 * pitch - pitch
 }
 
 /// `text` in the small dot font, top-left at `tl`: letters in `col`, digits red.
@@ -378,8 +379,8 @@ pub fn paint_dots(p: &egui::Painter, tl: Pos2, text: &str, pitch: f32, col: Colo
         let c = if ch.is_ascii_digit() { RED } else { col };
         for (j, b) in g.chars().enumerate() {
             if b == '#' {
-                let (x, y) = ((i * 4 + j % 3) as f32, (j / 3) as f32);
-                p.rect_filled(Rect::from_min_size(tl + Vec2::new(x * pitch, y * pitch), Vec2::splat(pitch * 0.82)), 0.0, c);
+                let (x, y) = ((i * 6 + j % 5) as f32, (j / 5) as f32);
+                p.circle_filled(tl + Vec2::new((x + 0.5) * pitch, (y + 0.5) * pitch), pitch * 0.44, c);
             }
         }
     }
