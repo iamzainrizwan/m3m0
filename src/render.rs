@@ -61,9 +61,7 @@ fn pieces(ui: &egui::Ui, kb: &Kb, math: &mut Math, sp: &[Span], st: &Style, out:
                 for w in t.split_inclusive(' ') {
                     let mut r = RichText::new(w).size(if small { st.size * 0.7 } else { st.size }).color(st.color);
                     if *b || st.bold {
-                        // headings and titles (bold, larger than body text) take the display face
-                        let fam = if st.bold && st.size > 15.2 { "display" } else { "bold" };
-                        r = r.family(FontFamily::Name(fam.into())).color(FG_BRIGHT);
+                        r = r.family(FontFamily::Name("bold".into())).color(FG_BRIGHT);
                     }
                     if *i {
                         r = r.italics();

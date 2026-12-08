@@ -414,14 +414,7 @@ struct MdSpace {
     rule: bool,
 }
 
-/// Spacing option, picked with M3M0_MDSPACE (a: tight, b: light, c: airy).
-fn md_space() -> MdSpace {
-    match std::env::var("M3M0_MDSPACE").as_deref() {
-        Ok("a") => MdSpace { line: 0.0, above: [6.0, 6.0, 6.0], below: 0.0, section: 0.0, rule: false },
-        Ok("c") => MdSpace { line: 5.0, above: [28.0, 22.0, 16.0], below: 8.0, section: 16.0, rule: true },
-        _ => MdSpace { line: 2.5, above: [20.0, 16.0, 12.0], below: 5.0, section: 10.0, rule: false },
-    }
-}
+const SPACE: MdSpace = MdSpace { line: 5.0, above: [28.0, 22.0, 16.0], below: 8.0, section: 16.0, rule: true };
 
 /// Markdown, one source line at a time (so the cursor can sit on any of them).
 /// Returns the on-screen rects of links with their targets.
@@ -431,7 +424,7 @@ pub fn markdown(ui: &mut egui::Ui, kb: &Kb, math: &mut Math, src: &str, v: Optio
         links.extend(v.into_iter().filter_map(|(r, id)| id.strip_prefix("link:").map(|t| (r, t.to_owned()))));
     };
     let size = NOTE_TEXT - 1.0;
-    let sp = md_space();
+    let sp = SPACE;
     let mut code = false;
     for (i, raw) in src.lines().enumerate() {
         let fence = raw.trim_start().starts_with("```");

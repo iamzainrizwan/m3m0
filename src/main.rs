@@ -348,11 +348,6 @@ fn bold() -> FontFamily {
     FontFamily::Name("bold".into())
 }
 
-/// Titles and headings (theme.rs: the display face, else bold).
-fn display() -> FontFamily {
-    FontFamily::Name("display".into())
-}
-
 /// Rows of the sidebar: (rem id, is_module).
 fn tree_rows(d: &Loaded, open: &HashSet<String>) -> Vec<(String, bool)> {
     let mut v = vec![];
@@ -3335,7 +3330,7 @@ impl App {
                                 boot::paint_dots(ui.painter(), kr.min, &k, 2.8, FG);
                                 ui.add_space(4.0);
                                 match editing.as_mut().filter(|e| e.id == w) {
-                                    Some(e) => editor::edit_ui_font(ui, e, &d.kb, FontId::new(TITLE_TEXT, display())),
+                                    Some(e) => editor::edit_ui_font(ui, e, &d.kb, FontId::new(TITLE_TEXT, bold())),
                                     None => {
                                         let st = render::Style { size: TITLE_TEXT, color: FG_BRIGHT, bold: true, bullet: None };
                                         render::line_base(ui, &d.kb, &mut self.math, &d.kb.line_of(&w), &st);
@@ -3382,7 +3377,7 @@ impl App {
                                                 editor::edit_ui(ui, e, &d.kb);
                                             }
                                             Some(h) => {
-                                                editor::edit_ui_font(ui, e, &d.kb, FontId::new(HEADINGS[h.min(4) as usize], display()));
+                                                editor::edit_ui_font(ui, e, &d.kb, FontId::new(HEADINGS[h.min(4) as usize], bold()));
                                                 let hr = ui.min_rect();
                                                 ui.painter().rect_filled(Rect::from_min_size(Pos2::new(hr.left() - 12.0, hr.top() + hr.height() * 0.22), Vec2::new(3.0, hr.height() * 0.56)), 0.0, RED);
                                             }

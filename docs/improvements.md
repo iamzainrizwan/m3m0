@@ -19,8 +19,5 @@ Open:
   API.
 - Ordered `>>>` cards: `1. ` at the start of an item numbers the card;
   RemNote's `>>1.` syntax isn't added.
-- Files pane spacing: three options (A tight, B light, C airy) in
-  `~/Documents/claude/m3m0/files-spacing-and-font/compare.html`; B is the
-  default until one is picked (`M3M0_MDSPACE=a|b|c` for previews).
-- Dot matrix font for titles and headings: options on the same page;
-  `M3M0_DISPLAYFONT=path` tries one. The picked font gets bundled.
+- Dot matrix redesign (logo, module names, app icon): options in
+  `~/Documents/claude/m3m0/dot-matrix/compare.html`, waiting on a pick.
