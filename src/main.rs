@@ -3325,7 +3325,7 @@ impl App {
                             let banner = egui::Frame::new().fill(fill).inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 14 }).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 // the module in the logo's dot-matrix style (digits red)
-                                let k = if kicker.is_empty() { "page".to_owned() } else { kicker.to_lowercase() };
+                                let k = if kicker.is_empty() { "PAGE".to_owned() } else { kicker.to_uppercase() };
                                 let (kr, _) = ui.allocate_exact_size(Vec2::new(boot::dots_width(&k, 2.8), 2.8 * 5.0), Sense::hover());
                                 boot::paint_dots(ui.painter(), kr.min, &k, 2.8, FG);
                                 ui.add_space(4.0);
