@@ -328,18 +328,61 @@ pub fn remnote_running() -> bool {
         .unwrap_or(false)
 }
 
-/// Start RemNote (it loads the bridge plugin from our server at startup).
+/// Wayland display of the invisible compositor RemNote draws into.
+const HIDDEN_DISPLAY: &str = "m3m0-remnote";
+
+/// An invisible compositor for RemNote: a headless gnome-shell (no monitor,
+/// private D-Bus, its own XDG dirs so it never touches the real dconf).
+/// Reused if it's already up. It outlives m3m0, like RemNote does.
+fn hidden_display() -> Option<()> {
+    let runtime = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let sock = runtime.join(HIDDEN_DISPLAY);
+    let up = || std::os::unix::net::UnixStream::connect(&sock).is_ok();
+    if up() {
+        return Some(());
+    }
+    let _ = std::fs::remove_file(&sock); // stale, from a shell that died
+    let dir = crate::kb::home().join(".cache/m3m0/remnote-shell");
+    let mut cmd = std::process::Command::new("dbus-run-session");
+    cmd.args(["--", "gnome-shell", "--headless", "--no-x11", "--virtual-monitor", "1280x800", "--wayland-display", HIDDEN_DISPLAY])
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    for (var, sub) in [("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"), ("XDG_STATE_HOME", "state")] {
+        cmd.env(var, dir.join(sub));
+    }
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    cmd.spawn().ok()?;
+    for _ in 0..100 {
+        if up() {
+            return Some(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
+}
+
+/// Start RemNote (it loads the bridge plugin from our server at startup), in
+/// the invisible compositor so no window ever shows. Without gnome-shell it
+/// falls back to a normal window that gets minimised as soon as it maps.
 pub fn launch_remnote() -> Result<(), String> {
-    let try_run = |cmd: &str, args: &[&str]| {
-        std::process::Command::new(cmd)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .is_ok()
+    let quiet = |cmd: &mut std::process::Command| {
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok()
     };
-    if try_run("flatpak", &["run", "com.remnote.RemNote"]) || try_run("remnote", &[]) {
+    if hidden_display().is_some() {
+        let mut cmd = std::process::Command::new("flatpak");
+        // Wayland only (the flatpak defaults to X11), pointed at the hidden display
+        cmd.args(["run", "--socket=wayland", "--nosocket=x11", "--nosocket=fallback-x11", "--env=XDG_SESSION_TYPE=wayland", "com.remnote.RemNote", "--ozone-platform=wayland"])
+            .env_remove("DISPLAY")
+            .env("WAYLAND_DISPLAY", HIDDEN_DISPLAY);
+        if quiet(&mut cmd) {
+            return Ok(());
+        }
+    }
+    if quiet(std::process::Command::new("flatpak").args(["run", "com.remnote.RemNote"])) || quiet(&mut std::process::Command::new("remnote")) {
         std::thread::spawn(|| minimise_remnote(std::time::Duration::from_secs(60)));
         Ok(())
     } else {

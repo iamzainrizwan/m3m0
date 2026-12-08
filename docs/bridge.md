@@ -87,10 +87,19 @@ m3m0 bridge-test --cleanup <root id>
 
 ## launching RemNote out of sight
 
-`launch_remnote` starts the flatpak, then `minimise_remnote` watches XWayland's
-`_NET_CLIENT_LIST` for WM_CLASS `remnote` and sends ICCCM `WM_CHANGE_STATE`
-(Iconic) the moment it maps, repeating for 2 s. It still flashes for a frame
-or two. Fully invisible would need a virtual X server (`xvfb`, not installed):
-`flatpak run --nosocket=wayland --env=DISPLAY=:99 com.remnote.RemNote` against
-`Xvfb :99`. `m3m0 hide-remnote` minimises an already-open RemNote.
+`launch_remnote` runs RemNote in an invisible compositor: a headless
+gnome-shell (`--headless --no-x11`, one virtual monitor, private D-Bus, XDG
+dirs under `~/.cache/m3m0/remnote-shell`) on the Wayland display
+`m3m0-remnote`, started once and reused. The flatpak defaults to X11, so it
+runs with `--socket=wayland --nosocket=x11 --nosocket=fallback-x11
+--env=XDG_SESSION_TYPE=wayland` and `--ozone-platform=wayland`. Its window
+lives only on that virtual monitor and never shows; it isn't minimised either,
+so its timers aren't throttled. Both outlive m3m0, as RemNote always has.
+Without gnome-shell it falls back to a normal window that `minimise_remnote`
+iconifies the moment it maps (XWayland `_NET_CLIENT_LIST`, WM_CLASS
+`remnote`, ICCCM `WM_CHANGE_STATE`), which flashes for a frame or two.
+`m3m0 start-remnote` launches it the hidden way; `m3m0 hide-remnote`
+minimises an already-open visible RemNote. While the hidden one runs, opening
+RemNote from the app grid only pokes that instance (single-instance lock), so
+nothing appears: `flatpak kill com.remnote.RemNote` first to get a visible one.
 `m3m0 apply FILE` = `:stage FILE` + `:w` without the UI (m3m0 must be closed).

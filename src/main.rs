@@ -57,6 +57,14 @@ fn main() -> eframe::Result {
     if args.get(1).map(String::as_str) == Some("hide-remnote") {
         std::process::exit(!bridge::minimise_remnote(std::time::Duration::from_secs(60)) as i32);
     }
+    if args.get(1).map(String::as_str) == Some("start-remnote") {
+        // RemNote in the invisible compositor (the plugin needs m3m0 serving first)
+        if let Err(e) = bridge::launch_remnote() {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.get(1).map(String::as_str) == Some("apply") {
         std::process::exit(apply_file(args.get(2).map(String::as_str).unwrap_or_default()));
     }
