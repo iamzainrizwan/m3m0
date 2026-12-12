@@ -107,6 +107,14 @@ fn deck(kb: &Kb, db: &Path, files: &mut Files) -> Value {
     let mut maths: HashMap<String, Option<Value>> = HashMap::new();
     let mut pics: HashMap<String, Option<Value>> = HashMap::new();
     let mut cx = Cx { kb, db, files, maths: &mut maths, pics: &mut pics };
+    // outline order: a depth-first walk of each module
+    let mut rank: HashMap<String, usize> = HashMap::new();
+    let mut stack: Vec<String> = mods.iter().rev().cloned().collect();
+    while let Some(i) = stack.pop() {
+        let n = rank.len();
+        rank.insert(i.clone(), n);
+        stack.extend(kb.children(Some(&i)).iter().rev().cloned());
+    }
     let mut cards = vec![];
     for c in &kb.card_docs {
         let (Some(id), Some(rem)) = (c.get("_id").and_then(Value::as_str), c.get("rId").and_then(Value::as_str)) else { continue };
@@ -126,7 +134,8 @@ fn deck(kb: &Kb, db: &Path, files: &mut Files) -> Value {
             cards.push(Value::Object(card));
         }
     }
-    cards.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()).then(a["id"].as_str().cmp(&b["id"].as_str())));
+    let at = |c: &Value| c["rem"].as_str().and_then(|r| rank.get(r)).copied().unwrap_or(usize::MAX);
+    cards.sort_by(|a, b| at(a).cmp(&at(b)).then(a["dir"].as_str().cmp(&b["dir"].as_str())).then(a["id"].as_str().cmp(&b["id"].as_str())));
     let generated = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as i64).unwrap_or(0);
     json!({ "generated": generated, "modules": mods.iter().map(|m| kb.name(m)).collect::<Vec<_>>(), "cards": cards })
 }
@@ -194,7 +203,9 @@ impl Cx<'_> {
                 ("cloze", vec![q], vec![a], false)
             }
         };
-        if q.iter().all(|l| l.as_array().is_none_or(Vec::is_empty)) {
+        // nothing to ask, or nothing to answer (a heading with an empty back)
+        let empty = |v: &Vec<Value>| v.iter().all(|l| l.as_array().is_none_or(Vec::is_empty));
+        if empty(&q) || empty(&a) {
             return None;
         }
         m.insert("kind".into(), json!(kind));
