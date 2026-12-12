@@ -70,6 +70,7 @@ table: `docs/bridge.md`. Review grades go the same way (`review` op).
 - `src/lint.rs`: `:wl`, Claude (Sonnet) proofreads staged rems; fixes come back as staged Updates
 - `src/tex.rs`: LaTeX autocomplete inside `$..$` (command list + commands used in the notes, tab stops)
 - `src/review.rs`: due queue + grading through the bridge
+- `src/sync.rs`: `m3m0 sync`, the cards of "Currently Studying" modules (maths as PNG) to helm's `/remnote` for h0urglass; `helm` bases in config.json; rice's `m3m0-sync.timer` runs it every 30 min. One way: phone progress never comes back
 - `src/inhibit.rs`: GNOME logout inhibitor while anything is uncommitted
 - `src/boot.rs`, `src/icon.rs`, `src/theme.rs`, `src/config.rs`
 - `plugin/`: the RemNote plugin (TypeScript)

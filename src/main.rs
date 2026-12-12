@@ -20,6 +20,7 @@ mod pdf;
 mod render;
 mod review;
 mod rich;
+mod sync;
 mod theme;
 mod tex;
 mod typing;
@@ -70,6 +71,9 @@ fn main() -> eframe::Result {
     }
     if args.get(1).map(String::as_str) == Some("pairs") {
         std::process::exit(pairs_dump());
+    }
+    if args.get(1).map(String::as_str) == Some("sync") {
+        std::process::exit(sync::run(&args[2..]));
     }
     if args.get(1).map(String::as_str) == Some("roundtrip") {
         std::process::exit(roundtrip());
