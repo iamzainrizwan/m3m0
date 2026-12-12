@@ -5,7 +5,7 @@
 //! RaTeX (white on transparent, so the phone can tint it) and pictures are
 //! shrunk to PNG; both are uploaded once, named by a hash of their bytes.
 //!
-//! Card JSON: `{id, rem, module, path, kind: basic|cloze|list, ordered, due, q, a}`.
+//! Card JSON: `{id, rem, dir (f, b or a cloze id), module, path, kind: basic|cloze|list, ordered, due, q, a}`.
 //! `q` and `a` are lines, a line is a list of parts:
 //!   `{t, b?, i?, u?, code?, ref?, hl?}` text (`hl`: the revealed cloze),
 //!   `{m, w, h, a, tex}` maths image, sizes in em of the text (a = top to baseline),
@@ -119,6 +119,7 @@ fn deck(kb: &Kb, db: &Path, files: &mut Files) -> Value {
         if let Some(mut card) = cx.card(rem, &dir) {
             card.insert("id".into(), json!(id));
             card.insert("rem".into(), json!(rem));
+            card.insert("dir".into(), json!(dir));
             card.insert("module".into(), json!(kb.name(&module)));
             card.insert("path".into(), json!(path(kb, rem, &module)));
             card.insert("due".into(), json!(due));
